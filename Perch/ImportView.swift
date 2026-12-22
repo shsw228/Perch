@@ -40,12 +40,12 @@ struct ImportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("git から取り込む").font(.headline)
-            Text("ルートに perch-tool.json があるリポジトリを取得し、Release でビルドして Perch に入れます（~/Applications には置きません）。")
+            Text("ルートに perch-tool.json があるリポジトリを取得し、Release でビルドして Perch に入れます（~/Applications には置きません）。URL は github.com/owner/repo・owner/repo・https・ssh・ローカルのパスで指定できます。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
             Form {
-                TextField("URL", text: $url, prompt: Text("https://github.com/owner/repo.git"))
+                TextField("URL", text: $url, prompt: Text("github.com/owner/repo"))
                     .onSubmit(loadRefs)
                     .onChange(of: url) { refs = nil }
                 Picker("バージョン", selection: $kind) {

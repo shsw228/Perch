@@ -139,8 +139,25 @@ final class ToolInstaller {
         installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
     }
 
+    /// git に渡せる形に揃える。`github.com/owner/repo` と `owner/repo`（GitHub とみなす）は https にする。
+    static func gitURL(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("~/") {
+            return URL.homeDirectory.appending(path: String(text.dropFirst(2))).path
+        }
+        let isSCP = text.firstIndex(of: ":").map { colon in
+            text[..<colon].contains("@") && !text[..<colon].contains("/")
+        } ?? false
+        guard !text.isEmpty, !text.contains("://"), !isSCP, !text.hasPrefix("/"), !text.hasPrefix(".") else {
+            return text
+        }
+        let parts = text.split(separator: "/")
+        let withHost = parts.first?.contains(".") == true ? text : "github.com/\(text)"
+        return "https://\(withHost.hasSuffix(".git") ? withHost : withHost + ".git")"
+    }
+
     func remoteRefs(_ rawURL: String) async throws -> RemoteRefs {
-        let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = Self.gitURL(rawURL)
         var refs = RemoteRefs()
         for line in try await run("git", "ls-remote", url, logsOutput: false).split(separator: "\n") {
             let fields = line.split(separator: "\t")
@@ -165,7 +182,7 @@ final class ToolInstaller {
     }
 
     func install(_ rawURL: String, version: ToolVersion, autoUpdate: Bool) async {
-        let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = Self.gitURL(rawURL)
         guard !url.isEmpty, runningURL == nil else { return }
         runningURL = url
         log = ""
