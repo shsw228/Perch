@@ -94,18 +94,25 @@ public protocol PerchToolProvider: Sendable {
     func summary() async -> PerchToolSummary
     /// ダッシュボードに出す状態。既定では何も出さない。
     func status() async -> [PerchToolStatusItem]
+    /// 要約と状態をまとめて返す。同じ時点の値から作りたいとき（取得に時間がかかるときなど）に実装する。
+    /// 既定では summary() と status() を順に呼ぶ。
+    func report() async -> (summary: PerchToolSummary, status: [PerchToolStatusItem])
     func perform(_ actionID: String) async throws
 }
 
 public extension PerchToolProvider {
     func status() async -> [PerchToolStatusItem] { [] }
+
+    func report() async -> (summary: PerchToolSummary, status: [PerchToolStatusItem]) {
+        (await summary(), await status())
+    }
 }
 
 extension PerchToolProvider {
     /// Perch に渡す要約。XPC の形を変えないよう、状態は要約に入れて送る。
     func summaryWithStatus() async -> PerchToolSummary {
-        var summary = await summary()
-        summary.status = await status()
+        var (summary, status) = await report()
+        summary.status = status
         return summary
     }
 }
