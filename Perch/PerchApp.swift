@@ -35,7 +35,7 @@ final class AppState {
     let summaries = ToolSummaries()
     let installer: ToolInstaller
     var selection: SidebarItem? = .dashboard
-    var showsBrowser = false
+    var settingsTab = SettingsTab.general
     var showsImporter = false
 
     init() {
@@ -93,6 +93,10 @@ extension AppState {
     /// ツールを入れたあと、ひと区切りついたところで呼ぶ。新しいプロセスなら入れ替えた拡張にもつながるので、終わるのを待って開き直す。
     func relaunchIfNeeded() {
         guard installer.needsRelaunch else { return }
+        relaunch()
+    }
+
+    func relaunch() {
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sh")
         process.arguments = [
@@ -102,6 +106,10 @@ extension AppState {
         guard (try? process.run()) != nil else { return }
         NSApp.terminate(nil)
     }
+}
+
+enum SettingsTab: Hashable {
+    case general, tools
 }
 
 enum SidebarItem: Hashable {
@@ -120,9 +128,15 @@ struct MenuContent: View {
             Text("アプリケーションがありません")
         }
         ForEach(state.store.tools, id: \.self) { tool in
-            let summary = state.summaries.summaries[tool]
+            let summaryState = state.summaries.state(of: tool)
             Menu {
-                if let summary {
+                switch summaryState {
+                case .loading:
+                    EmptyView()
+                case .unavailable(let reason):
+                    Text(reason)
+                    Divider()
+                case .loaded(let summary):
                     if let detail = summary.detail {
                         Text(detail)
                     }
@@ -138,10 +152,7 @@ struct MenuContent: View {
                     showWindow()
                 }
             } label: {
-                Label(
-                    summary.map { "\(tool.localizedName)：\($0.text)" } ?? tool.localizedName,
-                    systemImage: summary?.symbol ?? "puzzlepiece"
-                )
+                Label(Self.menuTitle(state.store.name(of: tool), summaryState), systemImage: summaryState.symbol)
             }
         }
         if let message = state.summaries.errorMessage {
@@ -168,6 +179,14 @@ struct MenuContent: View {
         Divider()
         Button("Perch を終了") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+    }
+
+    private static func menuTitle(_ name: String, _ state: ToolSummaries.SummaryState) -> String {
+        switch state {
+        case .loading: "\(name)：確認中"
+        case .unavailable: "\(name)：応答がありません"
+        case .loaded(let summary): "\(name)：\(summary.text)"
+        }
     }
 
     private func showWindow() {
@@ -212,27 +231,33 @@ private struct UpdatesSection: View {
 }
 
 struct PerchSettingsView: View {
-    let state: AppState
+    @Bindable var state: AppState
     @AppStorage(UpdateCheckInterval.key) private var interval = UpdateCheckInterval.day.rawValue
 
     var body: some View {
-        Form {
-            Section {
-                Picker("更新を確認する間隔", selection: $interval) {
-                    ForEach(UpdateCheckInterval.allCases) { Text($0.label).tag($0.rawValue) }
+        TabView(selection: $state.settingsTab) {
+            Tab("一般", systemImage: "gearshape", value: SettingsTab.general) {
+                Form {
+                    Section {
+                        Picker("更新を確認する間隔", selection: $interval) {
+                            ForEach(UpdateCheckInterval.allCases) { Text($0.label).tag($0.rawValue) }
+                        }
+                        LabeledContent("前回の確認") {
+                            Text(state.installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
+                        }
+                    } header: {
+                        Text("ツールの更新")
+                    } footer: {
+                        Text("自動更新がオンのツールは確認したときに取り込み直します。オフのツールは、メニューに「アップデートがあります」と出します。今すぐ確かめるときは、メニューの「ツールのアップデートを確認…」を使います。")
+                    }
                 }
-                LabeledContent("前回の確認") {
-                    Text(state.installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
-                }
-            } header: {
-                Text("ツールの更新")
-            } footer: {
-                Text("自動更新がオンのツールは確認したときに取り込み直します。オフのツールは、メニューに「アップデートがあります」と出します。今すぐ確かめるときは、メニューの「ツールのアップデートを確認…」を使います。")
+                .formStyle(.grouped)
+            }
+            Tab("ツール", systemImage: "puzzlepiece.extension", value: SettingsTab.tools) {
+                ExtensionBrowserView()
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 520, height: 360)
     }
 }
 

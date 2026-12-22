@@ -6,6 +6,7 @@ import os
 
 struct ContentView: View {
     @Bindable var state: AppState
+    @Environment(\.openSettings) private var openSettings
 
     private var store: ToolStore { state.store }
 
@@ -16,22 +17,20 @@ struct ContentView: View {
                     .tag(SidebarItem.dashboard)
                 Section("アプリケーション") {
                     ForEach(store.tools, id: \.self) { tool in
-                        Label(tool.localizedName, systemImage: state.summaries.summaries[tool]?.symbol ?? "puzzlepiece")
+                        Label(store.name(of: tool), systemImage: state.summaries.state(of: tool).symbol)
                             .tag(SidebarItem.tool(tool))
                     }
                     ForEach(state.toolsToEnable) { tool in
                         Button("\(tool.name) を有効にする…", systemImage: "exclamationmark.circle") {
-                            state.showsBrowser = true
+                            state.settingsTab = .tools
+                            openSettings()
                         }
                     }
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
             .toolbar {
-                ToolbarItemGroup {
-                    Button("git から取り込む…", systemImage: "plus") { state.showsImporter = true }
-                    Button("有効・無効を切り替える…", systemImage: "switch.2") { state.showsBrowser = true }
-                }
+                Button("git から取り込む…", systemImage: "plus") { state.showsImporter = true }
             }
         } detail: {
             switch state.selection {
@@ -42,15 +41,6 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 420)
-        .sheet(isPresented: $state.showsBrowser) {
-            ExtensionBrowserView()
-                .frame(width: 520, height: 360)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完了") { state.showsBrowser = false }
-                    }
-                }
-        }
         .sheet(isPresented: $state.showsImporter) {
             ImportView(state: state)
         }
@@ -66,40 +56,118 @@ struct ContentView: View {
 private struct ToolDetail: View {
     let tool: AppExtensionIdentity
     let state: AppState
+    @State private var showsImportSettings = false
 
     var body: some View {
         let installed = state.installedTool(for: tool)
-        ExtensionView(identity: tool, sceneID: "settings")
+        ExtensionView(identity: tool, sceneID: "settings", relaunch: state.relaunch)
             .id(tool)
-            .navigationTitle(tool.localizedName)
-            .navigationSubtitle(installed.map(Self.versionText) ?? "")
+            .navigationTitle(state.store.name(of: tool))
+            .navigationSubtitle(installed.map(ImportedToolSettings.versionText) ?? "")
+            // git から取り込んだツールは、見出しを押すと取り込みの設定を開く（toolbarTitleMenu は macOS のこの画面では出ない）。
+            .toolbar(removing: installed == nil ? nil : .title)
             .toolbar {
                 if let installed {
-                    ToolbarItemGroup {
-                        Toggle("自動更新", isOn: Binding(
-                            get: { installed.autoUpdate },
-                            set: { state.installer.setAutoUpdate($0, for: installed) }
-                        ))
-                        .disabled(!installed.version.canUpdate)
-                        if state.installer.runningURL == installed.url {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Button("取り込み直す", systemImage: "arrow.clockwise") {
-                                Task {
-                                    await state.installer.install(installed.url, version: installed.version, autoUpdate: installed.autoUpdate)
-                                    state.relaunchIfNeeded()
-                                }
+                    ToolbarItem(placement: .navigation) {
+                        Button {
+                            showsImportSettings = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Label(state.store.name(of: tool), systemImage: "chevron.down")
+                                    .labelStyle(TrailingIconLabelStyle())
+                                    .font(.headline)
+                                Text(ImportedToolSettings.versionText(installed))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                            .disabled(state.installer.runningURL != nil)
                         }
+                        .buttonStyle(.plain)
+                        .help("取り込みの設定を開く")
                     }
                 }
             }
+            .sheet(isPresented: $showsImportSettings) {
+                if let installed {
+                    ImportedToolSettings(tool: installed, state: state)
+                }
+            }
+    }
+}
+
+private struct TrailingIconLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.title
+            configuration.icon.imageScale(.small).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// git から取り込んだツールの、取り込み元と更新の設定。
+private struct ImportedToolSettings: View {
+    let tool: InstalledTool
+    let state: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    private var installer: ToolInstaller { state.installer }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("取り込み元") {
+                    Text(tool.url).textSelection(.enabled)
+                }
+                LabeledContent("版の指定") {
+                    Text(tool.version.label)
+                }
+                LabeledContent("入っている版") {
+                    Text(Self.installedText(tool)).textSelection(.enabled)
+                }
+                Toggle("自動で更新する", isOn: Binding(
+                    get: { tool.autoUpdate },
+                    set: { installer.setAutoUpdate($0, for: tool) }
+                ))
+                .disabled(!tool.version.canUpdate)
+            } footer: {
+                Text(tool.version.canUpdate
+                     ? "自動で更新するときは、Perch の設定の間隔で版の指定に合う新しい版を確かめ、あれば取り込み直します。"
+                     : "コミットを指定しているので、更新はありません。")
+            }
+            Section {
+                LabeledContent {
+                    if installer.runningURL == tool.url {
+                        ProgressView().controlSize(.small)
+                    }
+                } label: {
+                    Button("版の指定に合う最新を取り込み直す") {
+                        Task {
+                            await installer.install(tool.url, version: tool.version, autoUpdate: tool.autoUpdate)
+                            state.relaunchIfNeeded()
+                        }
+                    }
+                    .disabled(installer.runningURL != nil)
+                }
+            } footer: {
+                Text("取り込み直したあと、Perch は起動し直します。")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(tool.name)
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完了") { dismiss() }
+            }
+        }
     }
 
-    private static func versionText(_ tool: InstalledTool) -> String {
-        let ref = tool.resolvedRef.map { "（\($0)）" } ?? ""
-        return "\(tool.version.label)\(ref) · \(tool.commit.prefix(7))"
+    static func versionText(_ tool: InstalledTool) -> String {
+        "\(tool.version.label) · \(installedText(tool))"
+    }
+
+    private static func installedText(_ tool: InstalledTool) -> String {
+        [tool.resolvedRef, String(tool.commit.prefix(7))].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -138,12 +206,20 @@ private struct ToolCard: View {
     let tool: AppExtensionIdentity
     let state: AppState
 
-    private var summary: PerchToolSummary? { state.summaries.summaries[tool] }
-
     var body: some View {
+        let summaryState = state.summaries.state(of: tool)
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                if let summary {
+                switch summaryState {
+                case .loading:
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, minHeight: 60)
+                case .unavailable(let reason):
+                    Label(reason, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 60)
+                case .loaded(let summary):
                     // 状態を返すツールは状態の行だけを出す。要約はメニュー用の 1 行で、状態と同じことを言う。
                     if summary.status.isEmpty {
                         Text(summary.text)
@@ -163,17 +239,15 @@ private struct ToolCard: View {
                             .labeledContentStyle(.spread)
                         }
                     }
-                } else {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity, minHeight: 60)
                 }
                 Divider()
                 HStack {
                     Spacer()
-                    ForEach(summary?.actions ?? []) { action in
-                        Button(action.title) {
-                            Task { await state.summaries.perform(action, on: tool) }
+                    if case .loaded(let summary) = summaryState {
+                        ForEach(summary.actions) { action in
+                            Button(action.title) {
+                                Task { await state.summaries.perform(action, on: tool) }
+                            }
                         }
                     }
                     Button("設定…") { state.selection = .tool(tool) }
@@ -182,7 +256,7 @@ private struct ToolCard: View {
             }
             .padding(4)
         } label: {
-            Label(tool.localizedName, systemImage: summary?.symbol ?? "puzzlepiece")
+            Label(state.store.name(of: tool), systemImage: summaryState.symbol)
                 .font(.headline)
         }
     }
@@ -241,6 +315,7 @@ enum ExtensionSceneState {
 struct ExtensionView: View {
     let identity: AppExtensionIdentity
     let sceneID: String
+    let relaunch: () -> Void
     @State private var state = ExtensionSceneState.connecting
 
     var body: some View {
@@ -252,7 +327,14 @@ struct ExtensionView: View {
                 case .active:
                     EmptyView()
                 case .disconnected(let reason):
-                    ContentUnavailableView("\(identity.localizedName) の画面を出せません", systemImage: "exclamationmark.triangle", description: Text(reason))
+                    // ツールを入れ替えた直後は、システムがこの Perch の持つ拡張の情報を受け付けないことがあり、起動し直すしかない。
+                    ContentUnavailableView {
+                        Label("画面を出せません", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(reason)
+                    } actions: {
+                        Button("Perch を起動し直す", action: relaunch)
+                    }
                 }
             }
     }
@@ -300,7 +382,7 @@ private struct ExtensionHost: NSViewControllerRepresentable {
     }
 }
 
-/// 他のアプリに入ったツールは既定で無効なので、ここで有効にしてもらう。
+/// 別のアプリに入った拡張は既定で無効で、有効にできるのはシステムのこの画面だけ。
 struct ExtensionBrowserView: NSViewControllerRepresentable {
     func makeNSViewController(context: Context) -> EXAppExtensionBrowserViewController {
         EXAppExtensionBrowserViewController()

@@ -5,7 +5,26 @@ import Observation
 @MainActor
 @Observable
 final class ToolSummaries {
-    private(set) var summaries: [AppExtensionIdentity: PerchToolSummary] = [:]
+    /// ツールの要約。まだ読んでいないときと、読めなかったときを分ける。
+    enum SummaryState {
+        case loading
+        case loaded(PerchToolSummary)
+        case unavailable(String)
+
+        var symbol: String {
+            switch self {
+            case .loading: "puzzlepiece"
+            case .loaded(let summary): summary.symbol
+            case .unavailable: "exclamationmark.triangle"
+            }
+        }
+    }
+
+    private var states: [AppExtensionIdentity: SummaryState] = [:]
+
+    func state(of tool: AppExtensionIdentity) -> SummaryState {
+        states[tool] ?? .loading
+    }
     private(set) var errorMessage: String?
 
     @ObservationIgnored private var connections: [AppExtensionIdentity: (process: AppExtensionProcess, client: PerchToolClient)] = [:]
@@ -32,6 +51,9 @@ final class ToolSummaries {
             for tool in connections.keys where !tools.contains(tool) {
                 disconnect(tool)
             }
+            for tool in states.keys where !tools.contains(tool) {
+                states[tool] = nil
+            }
             for tool in tools {
                 await refresh(tool)
             }
@@ -45,9 +67,10 @@ final class ToolSummaries {
     private func refresh(_ tool: AppExtensionIdentity) async {
         do {
             let client = try await client(for: tool)
-            summaries[tool] = try await Self.withTimeout { try await client.summary() }
+            states[tool] = .loaded(try await Self.withTimeout { try await client.summary() })
         } catch {
             disconnect(tool)
+            states[tool] = .unavailable(error is TimeoutError ? "応答がありません" : error.localizedDescription)
         }
     }
 
@@ -86,7 +109,7 @@ final class ToolSummaries {
             try await Self.withTimeout { try await client.perform(action.id) }
             errorMessage = nil
         } catch {
-            errorMessage = "\(tool.localizedName)：\(action.title) に失敗しました（\(error.localizedDescription)）"
+            errorMessage = "\(action.title) に失敗しました（\(error.localizedDescription)）"
         }
         await refresh(tool)
     }
@@ -111,6 +134,5 @@ final class ToolSummaries {
         connections[tool]?.client.invalidate()
         connections[tool]?.process.invalidate()
         connections[tool] = nil
-        summaries[tool] = nil
     }
 }
