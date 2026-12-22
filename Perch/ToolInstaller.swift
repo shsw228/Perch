@@ -13,12 +13,103 @@ struct ToolManifest: Decodable {
     var launchAgents: [String]?
 }
 
+/// 取り込むバージョンの指定。SwiftPM の依存の書き方に合わせている。
+enum ToolVersion: Codable, Hashable {
+    case defaultBranch
+    case branch(String)
+    case upToNextMajor(String)
+    case upToNextMinor(String)
+    case exact(String)
+    case commit(String)
+
+    var label: String {
+        switch self {
+        case .defaultBranch: "既定ブランチの最新"
+        case .branch(let name): "ブランチ \(name)"
+        case .upToNextMajor(let version): "\(version) から次のメジャーまで"
+        case .upToNextMinor(let version): "\(version) から次のマイナーまで"
+        case .exact(let version): "タグ \(version)"
+        case .commit(let hash): "コミット \(hash.prefix(7))"
+        }
+    }
+
+    /// コミットを指した指定は、リモートが変わっても取り込むものが変わらない。
+    var canUpdate: Bool {
+        if case .commit = self { false } else { true }
+    }
+}
+
 struct InstalledTool: Codable, Hashable, Identifiable {
     var url: String
     var name: String
     var product: String
+    var version: ToolVersion
+    /// 範囲の指定で選ばれたタグなど。
+    var resolvedRef: String?
+    var commit: String
+    var autoUpdate: Bool
 
     var id: String { url }
+}
+
+/// `v1.2.3`・`1.2` のようなタグ。プレリリース（`-` を含むもの）は扱わない。
+struct SemanticVersion: Comparable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+
+    init?(_ tag: String) {
+        let text = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        guard !text.contains("-"), (1...3).contains(parts.count), parts.allSatisfy({ $0 != nil }) else { return nil }
+        let numbers = parts.compactMap { $0 } + [0, 0]
+        (major, minor, patch) = (numbers[0], numbers[1], numbers[2])
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.major, lhs.minor, lhs.patch) < (rhs.major, rhs.minor, rhs.patch)
+    }
+}
+
+struct RemoteRefs {
+    var head: String?
+    var branches: [String: String] = [:]
+    var tags: [String: String] = [:]
+
+    /// 新しいバージョンから順に並べたタグ。
+    var sortedTags: [String] {
+        tags.keys.sorted { lhs, rhs in
+            switch (SemanticVersion(lhs), SemanticVersion(rhs)) {
+            case let (l?, r?): l > r
+            case (_?, nil): true
+            case (nil, _?): false
+            case (nil, nil): lhs > rhs
+            }
+        }
+    }
+
+    /// 指定に合うコミットと、そのとき選んだタグやブランチの名前。
+    func resolve(_ version: ToolVersion) throws -> (commit: String, ref: String?) {
+        func newest(matching match: (SemanticVersion) -> Bool) -> String? {
+            sortedTags.first { SemanticVersion($0).map(match) ?? false }
+        }
+        let found: (String?, String?) = switch version {
+        case .defaultBranch: (head, nil)
+        case .branch(let name): (branches[name], name)
+        case .exact(let tag): (tags[tag], tag)
+        case .commit(let hash): (hash, nil)
+        case .upToNextMajor(let from):
+            SemanticVersion(from).flatMap { base in newest { $0.major == base.major && $0 >= base } }
+                .map { (tags[$0], $0) } ?? (nil, nil)
+        case .upToNextMinor(let from):
+            SemanticVersion(from).flatMap { base in newest { $0.major == base.major && $0.minor == base.minor && $0 >= base } }
+                .map { (tags[$0], $0) } ?? (nil, nil)
+        }
+        guard let commit = found.0 else {
+            throw InstallError(message: "\(version.label) に合うものがリモートにありません。")
+        }
+        return (commit, found.1)
+    }
 }
 
 struct InstallError: LocalizedError {
@@ -36,16 +127,44 @@ final class ToolInstaller {
     private(set) var runningURL: String?
     private(set) var message: (text: String, isError: Bool)?
 
+    @ObservationIgnored private let beforeReplacing: @MainActor () -> Void
+
     private static let base = URL.applicationSupportDirectory.appending(path: "Perch")
     private static let listURL = base.appending(path: "installed.json")
     private static let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-    init() {
+    /// `beforeReplacing` は入れ替える直前に呼ぶ。動いている拡張を止めるのに使う。
+    init(beforeReplacing: @escaping @MainActor () -> Void) {
+        self.beforeReplacing = beforeReplacing
         installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
     }
 
-    /// `beforeReplacing` は入れ替える直前に呼ぶ。動いている拡張を止めるのに使う。
-    func install(_ rawURL: String, beforeReplacing: () async -> Void) async {
+    func remoteRefs(_ rawURL: String) async throws -> RemoteRefs {
+        let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var refs = RemoteRefs()
+        for line in try await run("git", "ls-remote", url, logsOutput: false).split(separator: "\n") {
+            let fields = line.split(separator: "\t")
+            guard fields.count == 2 else { continue }
+            let commit = String(fields[0])
+            let ref = String(fields[1])
+            if ref == "HEAD" {
+                refs.head = commit
+            } else if ref.hasPrefix("refs/heads/") {
+                refs.branches[String(ref.dropFirst("refs/heads/".count))] = commit
+            } else if ref.hasPrefix("refs/tags/") {
+                // 注釈付きタグは `^{}` の行がコミットを指す。
+                let tag = String(ref.dropFirst("refs/tags/".count))
+                if tag.hasSuffix("^{}") {
+                    refs.tags[String(tag.dropLast(3))] = commit
+                } else if refs.tags[tag] == nil {
+                    refs.tags[tag] = commit
+                }
+            }
+        }
+        return refs
+    }
+
+    func install(_ rawURL: String, version: ToolVersion, autoUpdate: Bool) async {
         let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty, runningURL == nil else { return }
         runningURL = url
@@ -53,7 +172,7 @@ final class ToolInstaller {
         message = nil
         defer { runningURL = nil }
         do {
-            let tool = try await build(url, beforeReplacing: beforeReplacing)
+            let tool = try await build(url, version: version, autoUpdate: autoUpdate)
             installed.removeAll { $0.url == url }
             installed.append(tool)
             try save()
@@ -63,16 +182,38 @@ final class ToolInstaller {
         }
     }
 
-    private func build(_ url: String, beforeReplacing: () async -> Void) async throws -> InstalledTool {
+    func setAutoUpdate(_ enabled: Bool, for tool: InstalledTool) {
+        guard let index = installed.firstIndex(of: tool) else { return }
+        installed[index].autoUpdate = enabled
+        try? save()
+    }
+
+    /// 自動更新がオンのツールのうち、指定に合う新しいコミットがリモートにあるものを取り込み直す。
+    func updateAll() async {
+        for tool in installed where tool.autoUpdate && tool.version.canUpdate {
+            guard runningURL == nil,
+                  let refs = try? await remoteRefs(tool.url),
+                  let resolved = try? refs.resolve(tool.version),
+                  resolved.commit != tool.commit
+            else { continue }
+            await install(tool.url, version: tool.version, autoUpdate: true)
+        }
+    }
+
+    private func build(_ url: String, version: ToolVersion, autoUpdate: Bool) async throws -> InstalledTool {
         let fileManager = FileManager.default
+        let resolved = try await remoteRefs(url).resolve(version)
         let name = Self.directoryName(for: url)
         let source = Self.base.appending(path: "Sources/\(name)")
         if fileManager.fileExists(atPath: source.appending(path: ".git").path) {
-            try await run("git", "-C", source.path, "pull", "--ff-only")
+            try await run("git", "-C", source.path, "fetch", "--tags", "--force", "--prune", "origin")
         } else {
             try fileManager.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
             try await run("git", "clone", url, source.path)
         }
+        try await run("git", "-C", source.path, "-c", "advice.detachedHead=false", "checkout", "--force", "--detach", resolved.commit)
+        let commit = try await run("git", "-C", source.path, "rev-parse", "HEAD", logsOutput: false)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let manifestURL = source.appending(path: "perch-tool.json")
         guard let data = try? Data(contentsOf: manifestURL) else {
@@ -98,7 +239,7 @@ final class ToolInstaller {
             throw InstallError(message: "ビルドした \(manifest.product) が見つかりません。")
         }
 
-        await beforeReplacing()
+        beforeReplacing()
         for label in manifest.launchAgents ?? [] {
             try? await run("launchctl", "kill", "SIGTERM", "gui/\(getuid())/\(label)")
         }
@@ -117,7 +258,10 @@ final class ToolInstaller {
         try await run(Self.lsregister, "-u", built.path)
         try await run(Self.lsregister, "-f", destination.path)
 
-        return InstalledTool(url: url, name: manifest.name, product: manifest.product)
+        return InstalledTool(
+            url: url, name: manifest.name, product: manifest.product,
+            version: version, resolvedRef: resolved.ref, commit: commit, autoUpdate: autoUpdate
+        )
     }
 
     private func save() throws {
@@ -127,7 +271,9 @@ final class ToolInstaller {
         try encoder.encode(installed).write(to: Self.listURL, options: .atomic)
     }
 
-    private func run(_ command: String, _ arguments: String...) async throws {
+    /// `logsOutput` が true なら出力をログに流し、false ならログに残さず出力を返す。
+    @discardableResult
+    private func run(_ command: String, _ arguments: String..., logsOutput: Bool = true) async throws -> String {
         append("$ \(([command] + arguments).joined(separator: " "))\n")
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/env")
@@ -139,22 +285,34 @@ final class ToolInstaller {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        pipe.fileHandleForReading.readabilityHandler = { handle in
-            let text = String(decoding: handle.availableData, as: UTF8.self)
-            Task { @MainActor in self.append(text) }
-        }
-        let status: Int32 = try await withCheckedThrowingContinuation { continuation in
-            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: error)
+        if logsOutput {
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let text = String(decoding: handle.availableData, as: UTF8.self)
+                Task { @MainActor in self.append(text) }
             }
         }
+        let (exits, exited) = AsyncStream.makeStream(of: Int32.self)
+        process.terminationHandler = {
+            exited.yield($0.terminationStatus)
+            exited.finish()
+        }
+        try process.run()
+        // 読まずに待つと、出力がパイプを埋めたところで止まる。
+        let output = logsOutput ? nil : Task.detached { pipe.fileHandleForReading.readDataToEndOfFile() }
+        var status: Int32 = -1
+        for await code in exits {
+            status = code
+        }
         pipe.fileHandleForReading.readabilityHandler = nil
+        var text = ""
+        if let output {
+            text = String(decoding: await output.value, as: UTF8.self)
+        }
         guard status == 0 else {
+            append(text)
             throw InstallError(message: "\(URL(filePath: command).lastPathComponent) が失敗しました（終了コード \(status)）。ログを確認してください。")
         }
+        return text
     }
 
     private func append(_ text: String) {
@@ -174,3 +332,4 @@ final class ToolInstaller {
         return s.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" ? $0 : "_" }.reduce(into: "") { $0.append($1) }
     }
 }
+

@@ -26,17 +26,25 @@ final class AppState {
 
     let store = ToolStore()
     let summaries = ToolSummaries()
-    let installer = ToolInstaller()
+    let installer: ToolInstaller
     var selection: AppExtensionIdentity?
     var showsBrowser = false
     var showsImporter = false
 
     init() {
+        installer = ToolInstaller { [summaries] in summaries.disconnectAll() }
         Task { await store.start() }
         Task {
             while !Task.isCancelled {
                 await summaries.refresh(store.tools)
                 try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                await installer.updateAll()
+                try? await Task.sleep(for: .seconds(3600))
             }
         }
     }
