@@ -69,6 +69,13 @@ struct AvailableUpdate: Hashable, Identifiable {
     }
 }
 
+/// 更新の確認の結果。
+struct UpdateCheckResult {
+    var available: [AvailableUpdate] = []
+    var updated: [String] = []
+    var failed: [String] = []
+}
+
 /// 更新を確認する間隔。Perch の設定で選ぶ。
 enum UpdateCheckInterval: Int, CaseIterable, Identifiable {
     case hour = 3600
@@ -230,9 +237,10 @@ final class ToolInstaller {
         return refs
     }
 
-    func install(_ rawURL: String, version: ToolVersion, autoUpdate: Bool) async {
+    @discardableResult
+    func install(_ rawURL: String, version: ToolVersion, autoUpdate: Bool) async -> Bool {
         let url = Self.gitURL(rawURL)
-        guard !url.isEmpty, runningURL == nil else { return }
+        guard !url.isEmpty, runningURL == nil else { return false }
         runningURL = url
         logLines = []
         message = nil
@@ -244,8 +252,10 @@ final class ToolInstaller {
             updates.removeAll { $0.tool.url == url }
             try save()
             message = ("\(tool.name) を入れました。新しいツールは「ツールを管理…」で有効にしてください。", false)
+            return true
         } catch {
             message = (error.localizedDescription, true)
+            return false
         }
     }
 
@@ -256,20 +266,30 @@ final class ToolInstaller {
     }
 
     /// 更新を確かめ、自動更新がオンのツールは取り込み直す。
-    func checkForUpdates() async {
+    @discardableResult
+    func checkForUpdates() async -> UpdateCheckResult {
         lastChecked = Date()
-        var found: [AvailableUpdate] = []
+        var result = UpdateCheckResult()
         for tool in installed where tool.version.canUpdate {
-            guard let refs = try? await remoteRefs(tool.url),
-                  let resolved = try? refs.resolve(tool.version),
-                  resolved.commit != tool.commit
-            else { continue }
-            found.append(AvailableUpdate(tool: tool, ref: resolved.ref, commit: resolved.commit))
+            do {
+                let resolved = try await remoteRefs(tool.url).resolve(tool.version)
+                if resolved.commit != tool.commit {
+                    result.available.append(AvailableUpdate(tool: tool, ref: resolved.ref, commit: resolved.commit))
+                }
+            } catch {
+                result.failed.append("\(tool.name): \(error.localizedDescription)")
+            }
         }
-        updates = found
-        for update in found where update.tool.autoUpdate {
-            await install(update.tool.url, version: update.tool.version, autoUpdate: true)
+        updates = result.available
+        for update in result.available where update.tool.autoUpdate {
+            if await install(update.tool.url, version: update.tool.version, autoUpdate: true) {
+                result.updated.append("\(update.tool.name)（\(update.change)）")
+                result.available.removeAll { $0.id == update.id }
+            } else {
+                result.failed.append("\(update.tool.name): \(message?.text ?? "更新に失敗しました")")
+            }
         }
+        return result
     }
 
     func update(_ update: AvailableUpdate) async {

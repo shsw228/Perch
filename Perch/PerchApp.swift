@@ -154,6 +154,8 @@ private struct UpdatesSection: View {
 struct PerchSettingsView: View {
     let installer: ToolInstaller
     @AppStorage(UpdateCheckInterval.key) private var interval = UpdateCheckInterval.day.rawValue
+    @State private var checking = false
+    @State private var result: UpdateCheckResult?
 
     var body: some View {
         Form {
@@ -164,17 +166,58 @@ struct PerchSettingsView: View {
                 LabeledContent("前回の確認") {
                     Text(installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
                 }
-                Button("今すぐ確認") {
-                    Task { await installer.checkForUpdates() }
+                HStack {
+                    Button("今すぐ確認") {
+                        checking = true
+                        Task {
+                            result = await installer.checkForUpdates()
+                            checking = false
+                        }
+                    }
+                    .disabled(checking || installer.runningURL != nil)
+                    if checking {
+                        ProgressView().controlSize(.small)
+                    }
                 }
-                .disabled(installer.runningURL != nil)
                 Text("自動更新がオンのツールは確認したときに取り込み直します。オフのツールは、メニューに「アップデートがあります」と出します。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+        .alert(
+            result.map(Self.title) ?? "",
+            isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } }),
+            presenting: result
+        ) { _ in
+            Button("OK") {}
+        } message: { result in
+            Text(Self.message(result))
+        }
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func title(_ result: UpdateCheckResult) -> String {
+        if !result.failed.isEmpty { return "確認できないものがありました" }
+        if result.available.isEmpty && result.updated.isEmpty { return "すべて最新です" }
+        return "アップデートがあります"
+    }
+
+    private static func message(_ result: UpdateCheckResult) -> String {
+        var lines: [String] = []
+        if !result.updated.isEmpty {
+            lines.append("更新しました:")
+            lines += result.updated.map { "・\($0)" }
+        }
+        if !result.available.isEmpty {
+            lines.append("メニューから更新できます:")
+            lines += result.available.map { "・\($0.tool.name)（\($0.change)）" }
+        }
+        if !result.failed.isEmpty {
+            lines.append("確認できませんでした:")
+            lines += result.failed.map { "・\($0)" }
+        }
+        return lines.joined(separator: "\n")
     }
 }
