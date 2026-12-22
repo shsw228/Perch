@@ -26,12 +26,14 @@ enum ToolVersion: Codable, Hashable {
 
     var label: String {
         switch self {
-        case .defaultBranch: "既定ブランチの最新"
-        case .branch(let name): "ブランチ \(name)"
-        case .upToNextMajor(let version): "\(version) から次のメジャーまで"
-        case .upToNextMinor(let version): "\(version) から次のマイナーまで"
-        case .exact(let version): "タグ \(version)"
-        case .commit(let hash): "コミット \(hash.prefix(7))"
+        case .defaultBranch: "既定ブランチ"
+        case .branch(let name): "\(name) ブランチ"
+        case .upToNextMajor(let version):
+            SemanticVersion(version).map { "\(version) ..< \($0.major + 1).0.0" } ?? "\(version) 以上"
+        case .upToNextMinor(let version):
+            SemanticVersion(version).map { "\(version) ..< \($0.major).\($0.minor + 1).0" } ?? "\(version) 以上"
+        case .exact(let version): version
+        case .commit(let hash): String(hash.prefix(7))
         }
     }
 

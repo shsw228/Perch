@@ -63,25 +63,16 @@ private struct ToolDetail: View {
         ExtensionView(identity: tool, sceneID: "settings", relaunch: state.relaunch)
             .id(tool)
             .navigationTitle(state.store.name(of: tool))
-            .navigationSubtitle(installed.map(ImportedToolSettings.versionText) ?? "")
-            // git から取り込んだツールは、見出しを押すと取り込みの設定を開く（toolbarTitleMenu は macOS のこの画面では出ない）。
-            .toolbar(removing: installed == nil ? nil : .title)
+            // git から取り込んだツールは、入っている版のボタンから取り込みの設定を開く。
             .toolbar {
                 if let installed {
-                    ToolbarItem(placement: .navigation) {
+                    ToolbarItem(placement: .primaryAction) {
                         Button {
                             showsImportSettings = true
                         } label: {
-                            VStack(alignment: .leading, spacing: 0) {
-                                Label(state.store.name(of: tool), systemImage: "chevron.down")
-                                    .labelStyle(TrailingIconLabelStyle())
-                                    .font(.headline)
-                                Text(ImportedToolSettings.versionText(installed))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                            Label(ImportedToolSettings.versionText(installed), systemImage: "chevron.down")
+                                .labelStyle(TrailingIconLabelStyle())
                         }
-                        .buttonStyle(.plain)
                         .help("取り込みの設定を開く")
                     }
                 }
@@ -163,7 +154,7 @@ private struct ImportedToolSettings: View {
     }
 
     static func versionText(_ tool: InstalledTool) -> String {
-        "\(tool.version.label) · \(installedText(tool))"
+        tool.resolvedRef ?? String(tool.commit.prefix(7))
     }
 
     private static func installedText(_ tool: InstalledTool) -> String {
