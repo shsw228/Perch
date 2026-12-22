@@ -26,7 +26,8 @@ struct InstallError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// git のリポジトリからツールを取得し、Release でビルドして `~/Applications` に入れる。
+/// git のリポジトリからツールを取得し、Release でビルドして Perch の管理フォルダ（`Tools/`）に入れる。
+/// `~/Applications` には置かない。拡張は Launch Services に登録すれば置き場所に関係なく見つかる。
 @MainActor
 @Observable
 final class ToolInstaller {
@@ -105,9 +106,9 @@ final class ToolInstaller {
             NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).forEach { $0.terminate() }
         }
 
-        let applications = URL.homeDirectory.appending(path: "Applications")
-        let destination = applications.appending(path: manifest.product)
-        try fileManager.createDirectory(at: applications, withIntermediateDirectories: true)
+        let tools = Self.base.appending(path: "Tools")
+        let destination = tools.appending(path: manifest.product)
+        try fileManager.createDirectory(at: tools, withIntermediateDirectories: true)
         if fileManager.fileExists(atPath: destination.path) {
             try fileManager.removeItem(at: destination)
         }

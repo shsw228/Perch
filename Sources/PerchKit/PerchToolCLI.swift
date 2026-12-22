@@ -1,6 +1,6 @@
 import Foundation
 
-/// 位置情報などの許可はアプリに付くので、実行ファイルを直接起動せず `open -W -n --stdout <FILE> <Tool>.app --args …` で起動する。
+/// 位置情報などの許可はアプリに付くので、実行ファイルを直接起動せず `open -W -n --stdout <FILE> -b <バンドル ID> --args …` で起動する（置き場所に頼らない）。
 public enum PerchToolCLI {
     /// `--summary` か `--perform` があれば処理して終わる。どちらもなければ何もせず戻る。
     public static func handle(_ arguments: [String], provider: some PerchToolProvider) {

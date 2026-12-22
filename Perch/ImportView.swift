@@ -10,7 +10,7 @@ struct ImportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("git から取り込む").font(.headline)
-            Text("ルートに perch-tool.json があるリポジトリを取得し、Release でビルドして ~/Applications に入れます。")
+            Text("ルートに perch-tool.json があるリポジトリを取得し、Release でビルドして Perch に入れます（~/Applications には置きません）。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             HStack {

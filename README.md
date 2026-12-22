@@ -40,7 +40,7 @@ Perch にツールを載せるための決まり（v1）と、その実装。
 |---|---|
 | `project` | ルートからの Xcode プロジェクトのパス。ルートに `project.yml` があれば、取り込むときに XcodeGen で作る |
 | `scheme` | Release でビルドするスキーム |
-| `product` | ビルドしてできるアプリの名前。`~/Applications` に入れる |
+| `product` | ビルドしてできるアプリの名前 |
 | `launchAgents` | 省略可。入れ替える前に止める LaunchAgent のラベル |
 
 6. **PerchKit は SwiftPM の URL で参照する。** 取り込みはツールのリポジトリだけを取得するので、相対パスでは解決できない。
@@ -76,6 +76,9 @@ targets:
 
 ### 入れ方
 
-Perch のメニューの「git から取り込む…」にリポジトリの URL を入れる。取得・ビルド・`~/Applications` への配置・登録まで行う。入れたツールは、「ツールを管理…」で有効にする。
+- **Perch のツールとして入れる**: Perch のウィンドウの「git から取り込む…」にリポジトリの URL を入れる。取得・Release ビルド・登録まで行い、アプリは `~/Library/Application Support/Perch/Tools/` に置く（`~/Applications` には置かない）。
+- **単体のアプリとして入れる**: ツールのアプリを `/Applications` か `~/Applications` に置く。Perch が無くても、アプリの画面と CLI で使える。
 
-手で入れるときは、ツールのアプリを `~/Applications` に置き、ビルドした側の登録を `lsregister -u` で外してから、「ツールを管理…」で有効にする。
+どちらも、Perch で使うときは「ツールを管理…」で有効にする。同じツールを両方に入れない（バンドル ID が同じなので、どちらが使われるか決まらない）。
+
+スクリプトからツールを呼ぶときは、置き場所に頼らずバンドル ID で起動する（`open -W -n --stdout <FILE> -b <バンドル ID> --args …`）。
