@@ -37,35 +37,40 @@ final class AppState {
     var selection: SidebarItem? = .dashboard
     var settingsTab = SettingsTab.general
     var showsImporter = false
+    @ObservationIgnored private var updateCheck: Task<Void, Never>?
 
     init() {
         installer = ToolInstaller { [summaries] in summaries.disconnectAll() }
         Task { await store.start() }
-        // ツールが増減したらすぐ読む。変化を知らせないツールだけ、5 秒ごとに読み直す。
+        // ツールが増減したらすぐ読む。そのあとは、ツールが知らせてきたときに読む（ToolSummaries）。
         Task { [store, summaries] in
             for await tools in Observations({ store.tools }) {
                 await summaries.refresh(tools)
             }
         }
-        Task { [store, summaries] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                await summaries.refresh(store.tools, scope: .polledOnly)
+        // 確認の間隔を変えたら、次の確認の予定を立て直す。
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: UserDefaults.didChangeNotification) {
+                self?.scheduleUpdateCheck()
             }
         }
-        // 間隔は設定で変わるので、1 分ごとに前回の確認からの経過を見る。
-        Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                let interval = UpdateCheckInterval.current
-                guard interval != .never else { continue }
-                if installer.lastChecked.map({ Date().timeIntervalSince($0) >= Double(interval.rawValue) }) ?? true {
-                    // 別の操作で入れたものは、その操作の区切りで起動し直すので、ここでは自分で更新したときだけにする。
-                    if await !installer.checkForUpdates().updated.isEmpty {
-                        relaunchIfNeeded()
-                    }
-                }
+        scheduleUpdateCheck()
+    }
+
+    /// 前回の確認から間隔が経つ時刻まで眠り、来たら 1 回だけ確認する。
+    func scheduleUpdateCheck() {
+        updateCheck?.cancel()
+        let interval = UpdateCheckInterval.current
+        guard interval != .never else { return }
+        let due = (installer.lastChecked ?? .distantPast).addingTimeInterval(Double(interval.rawValue))
+        updateCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self else { return }
+            // 別の操作で入れたものは、その操作の区切りで起動し直すので、ここでは自分で更新したときだけにする。
+            if await !installer.checkForUpdates().updated.isEmpty {
+                relaunchIfNeeded()
             }
+            scheduleUpdateCheck()
         }
     }
 }
@@ -272,6 +277,7 @@ extension AppState {
     /// メニューから確かめたときは、結果をアラートで出す。更新したツールにつなぐには起動し直すので、読んでもらってからにする。
     func checkForUpdatesAndReport() async {
         let result = await installer.checkForUpdates()
+        scheduleUpdateCheck()
         let alert = NSAlert()
         alert.messageText = Self.title(of: result)
         alert.informativeText = Self.message(of: result)

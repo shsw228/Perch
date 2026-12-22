@@ -211,6 +211,8 @@ struct DashboardView: View {
             }
         }
         .navigationTitle("ダッシュボード")
+        // 変化を知らせない古いツールは、開いたときに読み直す。
+        .task { await state.summaries.refresh(state.store.tools, scope: .polledOnly) }
     }
 }
 
@@ -312,6 +314,9 @@ private struct NoToolsView: View {
                 Text(message).font(.caption)
             }
         } actions: {
+            if state.store.errorMessage != nil {
+                Button("もう一度試す") { Task { await state.store.start() } }
+            }
             Button("git から取り込む…") { state.showsImporter = true }
         }
     }

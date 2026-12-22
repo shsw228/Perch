@@ -27,7 +27,7 @@ final class ToolSummaries {
     }
     private(set) var errorMessage: String?
 
-    /// ツールが変化を知らせてくるか。知らせないツールだけ、一定の間隔で読み直す。
+    /// ツールが変化を知らせてくるか。知らせないツールは、ダッシュボードを開いたときに読み直す。
     private enum Updates {
         case pushed
         case polled
@@ -41,7 +41,7 @@ final class ToolSummaries {
 
     @ObservationIgnored private var connections: [AppExtensionIdentity: Connection] = [:]
 
-    /// 読み直す範囲。ツールが増減したときはすべて、一定の間隔では変化を知らせないツールだけ。
+    /// 読み直す範囲。ツールが増減したときはすべて、ダッシュボードを開いたときは変化を知らせないツールだけ。
     enum Scope: Equatable {
         case all
         case polledOnly
@@ -155,7 +155,7 @@ final class ToolSummaries {
             }
             updates = pushed ? .pushed : .polled
         } catch {
-            // PerchKit 1.3.0 より前のツールは observe を知らず、接続ごと切れる。つなぎ直して、間隔で読む。
+            // PerchKit 1.3.0 より前のツールは observe を知らず、接続ごと切れる。つなぎ直して、ダッシュボードを開いたときに読む。
             client.invalidate()
             process.invalidate()
             (process, client) = try await connect(tool)

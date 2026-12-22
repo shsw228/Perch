@@ -8,8 +8,8 @@ final class ToolStore {
     enum State {
         case starting
         case monitoring
-        /// 拡張点は Launch Services の登録が戻るまで見つからないことがあるので、やり直し続ける。
-        case retrying(String)
+        /// 拡張点が見つからない（Launch Services の登録が戻っていない、など）。やり直しは画面から頼む。
+        case failed(String)
     }
 
     /// 有効なツールだけが入る。別のアプリに入った拡張は、本人が有効にするまで入らない。
@@ -20,7 +20,7 @@ final class ToolStore {
     private(set) var state = State.starting
 
     var errorMessage: String? {
-        if case .retrying(let message) = state { message } else { nil }
+        if case .failed(let message) = state { message } else { nil }
     }
 
     func name(of tool: AppExtensionIdentity) -> String {
@@ -39,21 +39,18 @@ final class ToolStore {
         return tool.localizedName
     }
 
-    /// アプリが起動したときに 1 度だけ呼ぶ。
+    /// アプリが起動したときと、見つからなかったあとに画面からやり直すときに呼ぶ。
     func start() async {
-        while !Task.isCancelled {
-            do {
-                let monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .tool)
-                state = .monitoring
-                for await identities in Observations({ monitor.identities }) {
-                    names = Dictionary(identities.map { ($0, Self.appName(of: $0)) }, uniquingKeysWith: { first, _ in first })
-                    tools = identities.sorted { names[$0, default: ""] < names[$1, default: ""] }
-                }
-                return
-            } catch {
-                state = .retrying("拡張点を監視できませんでした: \(error.localizedDescription)")
-                try? await Task.sleep(for: .seconds(5))
+        state = .starting
+        do {
+            let monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .tool)
+            state = .monitoring
+            for await identities in Observations({ monitor.identities }) {
+                names = Dictionary(identities.map { ($0, Self.appName(of: $0)) }, uniquingKeysWith: { first, _ in first })
+                tools = identities.sorted { names[$0, default: ""] < names[$1, default: ""] }
             }
+        } catch {
+            state = .failed("拡張点を監視できませんでした: \(error.localizedDescription)")
         }
     }
 }
