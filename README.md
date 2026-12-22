@@ -32,7 +32,8 @@ Perch にツールを載せるための決まり（v1）と、その実装。
   "project": "VPNAccess.xcodeproj",
   "scheme": "VPNAccess",
   "product": "VPN Access.app",
-  "launchAgents": ["com.shsw228.vpnaccess.agent"]
+  "launchAgents": ["com.shsw228.vpnaccess.agent"],
+  "postInstallArguments": ["--register-agent"]
 }
 ```
 
@@ -42,6 +43,7 @@ Perch にツールを載せるための決まり（v1）と、その実装。
 | `scheme` | Release でビルドするスキーム |
 | `product` | ビルドしてできるアプリの名前 |
 | `launchAgents` | 省略可。入れ替える前に止める LaunchAgent のラベル |
+| `postInstallArguments` | 省略可。入れたあと、この引数でアプリを一度起動する（常駐プロセスの登録など） |
 
 6. **PerchKit は SwiftPM の URL で参照する。** 取り込みはツールのリポジトリだけを取得するので、相対パスでは解決できない。
 
@@ -71,6 +73,7 @@ targets:
 - 常駐プロセス側: `PerchAgent.run(machServiceName:interface:exportedObject:onStart:)`。`--agent` などの引数で起動されたときに呼ぶ。
   - `NSApplication` を Dock に出さずに立ち上げ、Launch Services に登録させる。launchd が直接起動したプロセスは登録されず、アプリに付いた許可が効かないため。
   - 接続してくる相手は、自分と同じチームの署名を持つものだけを受け付ける。
+- 登録: 常駐プロセスは既定でオン。ツールのアプリが起動したとき（画面でも CLI でも）に `PerchAgent.registerIfNeeded(plistName:)` を呼ぶ。画面の有効・無効は `PerchAgent.setEnabled(_:plistName:)` を使う（外したら自動では登録し直さない）。拡張からは登録できないので、`perch-tool.json` の `postInstallArguments` で、取り込んだ直後にアプリを起動して登録させる。
 - 呼ぶ側（拡張など）: `PerchAgentConnection<Proxy>(machServiceName:interface:)` の `call`。つながらなければ `PerchAgentUnavailableError` を投げる。
 - launchd の plist はアプリの `Contents/Library/LaunchAgents` に入れ、`BundleProgram` と `MachServices` を書く。例は VPN Access の `LaunchAgents/`。
 - 拡張の entitlements に、Mach サービス名の `com.apple.security.temporary-exception.mach-lookup.global-name` を足す。
@@ -79,7 +82,7 @@ targets:
 
 - **Perch のツールとして入れる**: Perch のウィンドウの「git から取り込む…」にリポジトリを入れる（`github.com/owner/repo`・`owner/repo`（GitHub）・https・ssh・ローカルのパス）。取得・Release ビルド・登録まで行い、アプリは `~/Library/Application Support/Perch/Tools/` に置く（`~/Applications` には置かない）。
   - バージョンは SwiftPM の依存と同じ考え方で指定する: 次のメジャーまで（Up to Next Major）・次のマイナーまで（Up to Next Minor）・タグの完全一致（Exact）・既定ブランチの最新・ブランチ・コミット。範囲の指定では、プレリリース（`-` を含むタグ）は選ばない。
-  - 「自動で更新する」をオンにしたツールは、Perch が 1 時間ごとに `git ls-remote` で調べ、指定に合う新しいコミットがあれば取り込み直す。コミットを指定したものは更新しない。
+  - Perch は設定の間隔（既定は 1 日）で `git ls-remote` を使って更新を調べる。「自動で更新する」がオンのツールは取り込み直し、オフのツールはメニューに「アップデートがあります」と出して、そこから更新できる。コミットを指定したものは更新しない。
 - **単体のアプリとして入れる**: ツールのアプリを `/Applications` か `~/Applications` に置く。Perch が無くても、アプリの画面と CLI で使える。
 
 どちらも、Perch で使うときは「ツールを管理…」で有効にする。同じツールを両方に入れない（バンドル ID が同じなので、どちらが使われるか決まらない）。

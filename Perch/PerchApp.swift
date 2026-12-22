@@ -16,6 +16,10 @@ struct PerchApp: App {
         MenuBarExtra("Perch", systemImage: "puzzlepiece.extension") {
             MenuContent(state: state)
         }
+
+        Settings {
+            PerchSettingsView(installer: state.installer)
+        }
     }
 }
 
@@ -40,11 +44,15 @@ final class AppState {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+        // 間隔は設定で変わるので、1 分ごとに前回の確認からの経過を見る。
         Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
-                await installer.updateAll()
-                try? await Task.sleep(for: .seconds(3600))
+                let interval = UpdateCheckInterval.current
+                guard interval != .never else { continue }
+                if installer.lastChecked.map({ Date().timeIntervalSince($0) >= Double(interval.rawValue) }) ?? true {
+                    await installer.checkForUpdates()
+                }
             }
         }
     }
@@ -53,6 +61,7 @@ final class AppState {
 struct MenuContent: View {
     let state: AppState
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     @State private var launchesAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -87,10 +96,15 @@ struct MenuContent: View {
         if let message = state.summaries.errorMessage {
             Text(message)
         }
+        UpdatesSection(installer: state.installer)
         Divider()
         Button("ツールを管理…") {
             state.showsBrowser = true
             showWindow()
+        }
+        Button("Perch の設定…") {
+            openSettings()
+            NSApp.activate()
         }
         Toggle("ログイン時に起動", isOn: Binding(
             get: { launchesAtLogin },
@@ -110,5 +124,57 @@ struct MenuContent: View {
     private func setLaunchesAtLogin(_ enabled: Bool) {
         try? enabled ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
         launchesAtLogin = SMAppService.mainApp.status == .enabled
+    }
+}
+
+private struct UpdatesSection: View {
+    let installer: ToolInstaller
+
+    var body: some View {
+        if !installer.updates.isEmpty || installer.runningURL != nil {
+            Divider()
+            if installer.runningURL != nil {
+                Text("ツールを更新しています…")
+            } else {
+                Text("アップデートがあります")
+            }
+            ForEach(installer.updates) { update in
+                Button("\(update.tool.name) を更新（\(update.change)）") {
+                    Task { await installer.update(update) }
+                }
+                .disabled(installer.runningURL != nil)
+            }
+        }
+        if let message = installer.message, message.isError {
+            Text(message.text)
+        }
+    }
+}
+
+struct PerchSettingsView: View {
+    let installer: ToolInstaller
+    @AppStorage(UpdateCheckInterval.key) private var interval = UpdateCheckInterval.day.rawValue
+
+    var body: some View {
+        Form {
+            Section("ツールの更新") {
+                Picker("更新を確認する間隔", selection: $interval) {
+                    ForEach(UpdateCheckInterval.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                LabeledContent("前回の確認") {
+                    Text(installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
+                }
+                Button("今すぐ確認") {
+                    Task { await installer.checkForUpdates() }
+                }
+                .disabled(installer.runningURL != nil)
+                Text("自動更新がオンのツールは確認したときに取り込み直します。オフのツールは、メニューに「アップデートがあります」と出します。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

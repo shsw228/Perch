@@ -11,6 +11,8 @@ struct ToolManifest: Decodable {
     var product: String
     /// 入れ替える前に止める LaunchAgent のラベル。
     var launchAgents: [String]?
+    /// 入れたあと、この引数でツールのアプリを一度起動する（常駐プロセスの登録など）。
+    var postInstallArguments: [String]?
 }
 
 /// 取り込むバージョンの指定。SwiftPM の依存の書き方に合わせている。
@@ -50,6 +52,48 @@ struct InstalledTool: Codable, Hashable, Identifiable {
     var autoUpdate: Bool
 
     var id: String { url }
+}
+
+struct AvailableUpdate: Hashable, Identifiable {
+    var tool: InstalledTool
+    var ref: String?
+    var commit: String
+
+    var id: String { tool.url }
+
+    /// `1.0.0 → 1.0.1` のような表示。タグが変わらないとき（ブランチなど）はコミットで示す。
+    var change: String {
+        let current = tool.resolvedRef ?? String(tool.commit.prefix(7))
+        let next = ref ?? String(commit.prefix(7))
+        return current == next ? "\(tool.commit.prefix(7)) → \(commit.prefix(7))" : "\(current) → \(next)"
+    }
+}
+
+/// 更新を確認する間隔。Perch の設定で選ぶ。
+enum UpdateCheckInterval: Int, CaseIterable, Identifiable {
+    case hour = 3600
+    case sixHours = 21600
+    case day = 86400
+    case week = 604800
+    case never = 0
+
+    static let key = "updateCheckInterval"
+
+    static var current: Self {
+        Self(rawValue: UserDefaults.standard.object(forKey: key) as? Int ?? Self.day.rawValue) ?? .day
+    }
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .hour: "1 時間ごと"
+        case .sixHours: "6 時間ごと"
+        case .day: "1 日ごと"
+        case .week: "1 週間ごと"
+        case .never: "確認しない"
+        }
+    }
 }
 
 /// `v1.2.3`・`1.2` のようなタグ。プレリリース（`-` を含むもの）は扱わない。
@@ -128,6 +172,9 @@ final class ToolInstaller {
     var log: String { logLines.joined(separator: "\n") }
     private(set) var runningURL: String?
     private(set) var message: (text: String, isError: Bool)?
+    /// 指定に合う新しいコミットがリモートにあるツール。自動更新がオフのものもここに出る。
+    private(set) var updates: [AvailableUpdate] = []
+    private(set) var lastChecked: Date?
 
     @ObservationIgnored private let beforeReplacing: @MainActor () -> Void
 
@@ -194,6 +241,7 @@ final class ToolInstaller {
             let tool = try await build(url, version: version, autoUpdate: autoUpdate)
             installed.removeAll { $0.url == url }
             installed.append(tool)
+            updates.removeAll { $0.tool.url == url }
             try save()
             message = ("\(tool.name) を入れました。新しいツールは「ツールを管理…」で有効にしてください。", false)
         } catch {
@@ -207,16 +255,25 @@ final class ToolInstaller {
         try? save()
     }
 
-    /// 自動更新がオンのツールのうち、指定に合う新しいコミットがリモートにあるものを取り込み直す。
-    func updateAll() async {
-        for tool in installed where tool.autoUpdate && tool.version.canUpdate {
-            guard runningURL == nil,
-                  let refs = try? await remoteRefs(tool.url),
+    /// 更新を確かめ、自動更新がオンのツールは取り込み直す。
+    func checkForUpdates() async {
+        lastChecked = Date()
+        var found: [AvailableUpdate] = []
+        for tool in installed where tool.version.canUpdate {
+            guard let refs = try? await remoteRefs(tool.url),
                   let resolved = try? refs.resolve(tool.version),
                   resolved.commit != tool.commit
             else { continue }
-            await install(tool.url, version: tool.version, autoUpdate: true)
+            found.append(AvailableUpdate(tool: tool, ref: resolved.ref, commit: resolved.commit))
         }
+        updates = found
+        for update in found where update.tool.autoUpdate {
+            await install(update.tool.url, version: update.tool.version, autoUpdate: true)
+        }
+    }
+
+    func update(_ update: AvailableUpdate) async {
+        await install(update.tool.url, version: update.tool.version, autoUpdate: update.tool.autoUpdate)
     }
 
     private func build(_ url: String, version: ToolVersion, autoUpdate: Bool) async throws -> InstalledTool {
@@ -277,6 +334,9 @@ final class ToolInstaller {
         try await run(Self.lsregister, "-u", built.path)
         // -R -trusted を付けないと、中の拡張が登録されず Perch から見えない。
         try await run(Self.lsregister, "-f", "-R", "-trusted", destination.path)
+        if let arguments = manifest.postInstallArguments, !arguments.isEmpty {
+            try await run(["open", "-W", "-n", destination.path, "--args"] + arguments)
+        }
 
         return InstalledTool(
             url: url, name: manifest.name, product: manifest.product,
@@ -291,10 +351,19 @@ final class ToolInstaller {
         try encoder.encode(installed).write(to: Self.listURL, options: .atomic)
     }
 
-    /// `logsOutput` が true なら出力をログに流し、false ならログに残さず出力を返す。
+    /// `logsOutput` が true ならコマンドと出力をログに流し、false なら失敗したときだけログに残して出力を返す。
     @discardableResult
     private func run(_ command: String, _ arguments: String..., logsOutput: Bool = true) async throws -> String {
-        append("$ \(([command] + arguments).joined(separator: " "))\n")
+        try await run([command] + arguments, logsOutput: logsOutput)
+    }
+
+    @discardableResult
+    private func run(_ commandLine: [String], logsOutput: Bool = true) async throws -> String {
+        let command = commandLine[0]
+        let arguments = Array(commandLine.dropFirst())
+        if logsOutput {
+            append("$ \(commandLine.joined(separator: " "))\n")
+        }
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/env")
         process.arguments = [command] + arguments
@@ -329,7 +398,9 @@ final class ToolInstaller {
             text = String(decoding: await output.value, as: UTF8.self)
         }
         guard status == 0 else {
-            append(text)
+            if !logsOutput {
+                append("$ \(commandLine.joined(separator: " "))\n\(text)")
+            }
             throw InstallError(message: "\(URL(filePath: command).lastPathComponent) が失敗しました（終了コード \(status)）。ログを確認してください。")
         }
         return text

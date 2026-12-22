@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Security
+import ServiceManagement
 
 /// ツールの常駐プロセス（`SMAppService.agent` で登録する LaunchAgent）。
 /// 拡張はサンドボックスで権限の要る処理ができないので、ツールのアプリをこの形で起動して XPC で頼む。
@@ -35,6 +36,26 @@ public enum PerchAgent {
             app.run()
         }
         exit(0)
+    }
+
+    private static let disabledByUserKey = "PerchAgentDisabledByUser"
+
+    /// 常駐プロセスは既定でオン。未登録なら登録する。ユーザーが `setEnabled(false)` で外したときは登録し直さない。
+    /// ツールのアプリが起動したとき（画面でも CLI でも）に呼ぶ。拡張からは登録できない。
+    public static func registerIfNeeded(plistName: String) {
+        let service = SMAppService.agent(plistName: plistName)
+        guard !UserDefaults.standard.bool(forKey: disabledByUserKey), service.status == .notRegistered else { return }
+        try? service.register()
+    }
+
+    public static func setEnabled(_ enabled: Bool, plistName: String) throws {
+        let service = SMAppService.agent(plistName: plistName)
+        if enabled {
+            try service.register()
+        } else {
+            try service.unregister()
+        }
+        UserDefaults.standard.set(!enabled, forKey: disabledByUserKey)
     }
 
     static func sameTeamRequirement() -> String? {
