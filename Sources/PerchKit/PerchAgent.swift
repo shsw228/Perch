@@ -21,6 +21,8 @@ public enum PerchAgent {
         // launchd が直接起動したプロセスは Launch Services に登録されず、アプリに付いた許可（位置情報など）が効かない。
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        let appDelegate = AgentAppDelegate()
+        app.delegate = appDelegate
 
         let delegate = ListenerDelegate(interface: interface, exportedObject: exportedObject)
         let listener = NSXPCListener(machServiceName: machServiceName)
@@ -29,7 +31,7 @@ public enum PerchAgent {
         listener.resume()
 
         onStart()
-        withExtendedLifetime((delegate, listener)) {
+        withExtendedLifetime((delegate, listener, appDelegate)) {
             app.run()
         }
         exit(0)
@@ -45,6 +47,24 @@ public enum PerchAgent {
               let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
         else { return nil }
         return #"anchor apple generic and certificate leaf[subject.OU] = "\#(team)""#
+    }
+}
+
+/// 常駐プロセスも Launch Services にはアプリとして載るので、アプリを開く操作がこちらに届く。
+/// 画面のあるほうのアプリに回す。
+private final class AgentAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            .filter { $0.processIdentifier != me && $0.activationPolicy != .prohibited }
+        if let app = others.first {
+            app.activate()
+        } else {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+        }
+        return false
     }
 }
 
