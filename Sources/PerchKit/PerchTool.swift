@@ -42,7 +42,7 @@ struct PerchToolConnection<Provider: PerchToolProvider>: AppExtensionConfigurati
     let provider: Provider
 
     func accept(connection: NSXPCConnection) -> Bool {
-        connection.exportedInterface = NSXPCInterface(with: PerchToolXPC.self)
+        connection.exportedInterface = PerchToolInterface.make()
         connection.exportedObject = PerchToolExporter(provider: provider)
         connection.resume()
         return true

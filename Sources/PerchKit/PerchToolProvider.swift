@@ -98,10 +98,15 @@ public protocol PerchToolProvider: Sendable {
     /// 既定では summary() と status() を順に呼ぶ。
     func report() async -> (summary: PerchToolSummary, status: [PerchToolStatusItem])
     func perform(_ actionID: String) async throws
+    /// 要約や状態が変わるたびに値を流す。Perch はそのたびに読み直す。
+    /// nil を返すツールは、Perch が一定の間隔で読み直す。
+    func changes() -> AsyncStream<Void>?
 }
 
 public extension PerchToolProvider {
     func status() async -> [PerchToolStatusItem] { [] }
+
+    func changes() -> AsyncStream<Void>? { nil }
 
     func report() async -> (summary: PerchToolSummary, status: [PerchToolStatusItem]) {
         (await summary(), await status())
@@ -122,6 +127,27 @@ extension PerchToolProvider {
 @objc public protocol PerchToolXPC {
     func summary(reply: @escaping (Data?) -> Void)
     func perform(_ actionID: String, reply: @escaping (String?) -> Void)
+    /// 変化を `observer` に知らせてもらう。返信は、知らせられるか（`changes()` を実装しているか）。PerchKit 1.3.0 から。
+    func observe(_ observer: PerchToolObserverXPC, reply: @escaping (Bool) -> Void)
+}
+
+/// ツールから Perch に、変わったことを知らせる。
+@objc public protocol PerchToolObserverXPC {
+    func toolDidChange()
+}
+
+enum PerchToolInterface {
+    /// `observe` の引数は、受け取った側から呼び返すオブジェクトとして送る。
+    static func make() -> NSXPCInterface {
+        let interface = NSXPCInterface(with: PerchToolXPC.self)
+        interface.setInterface(
+            NSXPCInterface(with: PerchToolObserverXPC.self),
+            for: #selector(PerchToolXPC.observe(_:reply:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        return interface
+    }
 }
 
 final class PerchToolExporter<Provider: PerchToolProvider>: NSObject, PerchToolXPC {
@@ -147,13 +173,25 @@ final class PerchToolExporter<Provider: PerchToolProvider>: NSObject, PerchToolX
             }
         }
     }
+
+    func observe(_ observer: PerchToolObserverXPC, reply: @escaping (Bool) -> Void) {
+        guard let changes = provider.changes() else { return reply(false) }
+        reply(true)
+        let task = Task {
+            for await _ in changes {
+                observer.toolDidChange()
+            }
+        }
+        // Perch との接続が切れたら、知らせるのをやめる。
+        _ = (observer as? NSXPCProxyCreating)?.remoteObjectProxyWithErrorHandler { _ in task.cancel() }
+    }
 }
 
 public struct PerchToolClient {
     private let connection: NSXPCConnection
 
     public init(connection: NSXPCConnection) {
-        connection.remoteObjectInterface = NSXPCInterface(with: PerchToolXPC.self)
+        connection.remoteObjectInterface = PerchToolInterface.make()
         connection.resume()
         self.connection = connection
     }
@@ -176,6 +214,26 @@ public struct PerchToolClient {
             proxy.perform(actionID) { error in
                 if let error { resume(.failure(PerchToolError(error))) } else { resume(.success(())) }
             }
+        }
+    }
+
+    /// ツールの変化を知らせてもらう。知らせないツール（PerchKit 1.3.0 より前、`changes()` が nil）なら false を返す。
+    public func observe(_ onChange: @escaping @Sendable () -> Void) async throws -> Bool {
+        let observer = Observer(onChange)
+        return try await call { proxy, resume in
+            proxy.observe(observer) { resume(.success($0)) }
+        }
+    }
+
+    private final class Observer: NSObject, PerchToolObserverXPC {
+        private let onChange: @Sendable () -> Void
+
+        init(_ onChange: @escaping @Sendable () -> Void) {
+            self.onChange = onChange
+        }
+
+        func toolDidChange() {
+            onChange()
         }
     }
 
