@@ -21,10 +21,10 @@ struct ContentView: View {
                             .tag(SidebarItem.tool(tool))
                     }
                     ForEach(state.toolsToEnable) { tool in
-                        Button("\(tool.name) を有効にする…", systemImage: "exclamationmark.circle") {
-                            state.settingsTab = .tools
-                            openSettings()
-                        }
+                        Label(tool.name, systemImage: "puzzlepiece")
+                            .foregroundStyle(.secondary)
+                            .badge(Text("オフ"))
+                            .tag(SidebarItem.notEnabled(tool.url))
                     }
                 }
             }
@@ -36,6 +36,19 @@ struct ContentView: View {
             switch state.selection {
             case .tool(let tool):
                 ToolDetail(tool: tool, state: state)
+            case .notEnabled(let url):
+                let name = state.installer.installed.first { $0.url == url }?.name ?? url
+                ContentUnavailableView {
+                    Label("\(name) は有効になっていません", systemImage: "puzzlepiece")
+                } description: {
+                    Text("別のアプリに入った拡張は、最初は無効です。Perch の設定の「ツール」で「Perch 連携」をオンにしてください。")
+                } actions: {
+                    Button("設定を開く") {
+                        state.settingsTab = .tools
+                        openSettings()
+                    }
+                }
+                .navigationTitle(name)
             case .dashboard, nil:
                 DashboardView(state: state)
             }
@@ -45,8 +58,16 @@ struct ContentView: View {
             ImportView(state: state)
         }
         .onChange(of: store.tools) { _, tools in
-            if case .tool(let tool) = state.selection, !tools.contains(tool) {
+            switch state.selection {
+            case .tool(let tool) where !tools.contains(tool):
                 state.selection = .dashboard
+            // 有効にしたら、そのツールの画面に移る。
+            case .notEnabled(let url):
+                if let installed = state.installer.installed.first(where: { $0.url == url }), let identity = state.identity(of: installed) {
+                    state.selection = .tool(identity)
+                }
+            default:
+                break
             }
         }
     }

@@ -104,6 +104,11 @@ extension AppState {
             Bundle.main.bundlePath,
         ]
         guard (try? process.run()) != nil else { return }
+        // シートが開いたままだと終了できないので、先に閉じる。
+        showsImporter = false
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        }
         NSApp.terminate(nil)
     }
 }
@@ -115,6 +120,8 @@ enum SettingsTab: Hashable {
 enum SidebarItem: Hashable {
     case dashboard
     case tool(AppExtensionIdentity)
+    /// git から取り込んだが、有効になっていないツール（取り込み元の URL）。
+    case notEnabled(String)
 }
 
 struct MenuContent: View {

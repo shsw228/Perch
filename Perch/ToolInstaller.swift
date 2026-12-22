@@ -52,6 +52,8 @@ struct InstalledTool: Codable, Hashable, Identifiable {
     var resolvedRef: String?
     var commit: String
     var autoUpdate: Bool
+    /// 入れた時刻。前の版の記録にはない。
+    var installedAt: Date?
 
     var id: String { url }
 }
@@ -186,12 +188,12 @@ final class ToolInstaller {
     private(set) var lastChecked: Date?
 
     @ObservationIgnored private let beforeReplacing: @MainActor () -> Void
-    /// Perch が起動したときに入っていたツールの版。入れ替えた拡張には動いている Perch からつながらないので、
-    /// これと違う版が入っていたら Perch を起動し直す。
-    @ObservationIgnored private let commitsAtLaunch: [String: String]
+    /// 入れ替えた拡張には動いている Perch からつながらないので、起動したあとにツールを入れたら Perch を起動し直す。
+    /// 同じ版を入れ直しても入れ替わるので、版ではなく入れた時刻で見る。
+    @ObservationIgnored private let launchedAt = Date()
 
     var needsRelaunch: Bool {
-        installed.contains { commitsAtLaunch[$0.url] != $0.commit }
+        installed.contains { ($0.installedAt ?? .distantPast) > launchedAt }
     }
 
     private static let base = URL.applicationSupportDirectory.appending(path: "Perch")
@@ -211,9 +213,7 @@ final class ToolInstaller {
     /// `beforeReplacing` は入れ替える直前に呼ぶ。動いている拡張を止めるのに使う。
     init(beforeReplacing: @escaping @MainActor () -> Void) {
         self.beforeReplacing = beforeReplacing
-        let installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
-        commitsAtLaunch = Dictionary(installed.map { ($0.url, $0.commit) }, uniquingKeysWith: { first, _ in first })
-        self.installed = installed
+        installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
     }
 
     /// git に渡せる形に揃える。`github.com/owner/repo` と `owner/repo`（GitHub とみなす）は https にする。
@@ -390,7 +390,7 @@ final class ToolInstaller {
 
         return InstalledTool(
             url: url, name: manifest.name, product: manifest.product,
-            version: version, resolvedRef: resolved.ref, commit: commit, autoUpdate: autoUpdate
+            version: version, resolvedRef: resolved.ref, commit: commit, autoUpdate: autoUpdate, installedAt: Date()
         )
     }
 
