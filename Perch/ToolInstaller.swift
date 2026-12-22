@@ -288,6 +288,8 @@ final class ToolInstaller {
             try await run("git", "clone", url, source.path)
         }
         try await run("git", "-C", source.path, "-c", "advice.detachedHead=false", "checkout", "--force", "--detach", resolved.commit)
+        // 前回生成したプロジェクトに残ったパッケージの固定（Package.resolved）を使うと、古い依存でビルドされる。
+        try await run("git", "-C", source.path, "clean", "-ffdx")
         let commit = try await run("git", "-C", source.path, "rev-parse", "HEAD", logsOutput: false)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -305,6 +307,8 @@ final class ToolInstaller {
             try await run("xcodegen", "generate", "--spec", spec.path)
         }
         let derivedData = Self.base.appending(path: "DerivedData/\(name)")
+        // 取得済みのパッケージが範囲を満たしていると、SwiftPM は新しいタグを見に行かない。
+        try? fileManager.removeItem(at: derivedData.appending(path: "SourcePackages"))
         try await run(
             "xcodebuild", "-project", source.appending(path: manifest.project).path,
             "-scheme", manifest.scheme, "-configuration", "Release",
