@@ -54,8 +54,10 @@ final class AppState {
                 let interval = UpdateCheckInterval.current
                 guard interval != .never else { continue }
                 if installer.lastChecked.map({ Date().timeIntervalSince($0) >= Double(interval.rawValue) }) ?? true {
-                    await installer.checkForUpdates()
-                    relaunchIfNeeded()
+                    // 別の操作で入れたものは、その操作の区切りで起動し直すので、ここでは自分で更新したときだけにする。
+                    if await !installer.checkForUpdates().updated.isEmpty {
+                        relaunchIfNeeded()
+                    }
                 }
             }
         }
