@@ -41,7 +41,7 @@ final class AppState {
     init() {
         installer = ToolInstaller { [summaries] in summaries.disconnectAll() }
         Task { await store.start() }
-        // ツールが増減したらすぐ読み、ツールの外で変わる状態（SSID など）は 5 秒ごとに読み直す。
+        // ツールが増減したらすぐ読む。変化を知らせないツールだけ、5 秒ごとに読み直す。
         Task { [store, summaries] in
             for await tools in Observations({ store.tools }) {
                 await summaries.refresh(tools)
@@ -50,7 +50,7 @@ final class AppState {
         Task { [store, summaries] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
-                await summaries.refresh(store.tools)
+                await summaries.refresh(store.tools, scope: .polledOnly)
             }
         }
         // 間隔は設定で変わるので、1 分ごとに前回の確認からの経過を見る。

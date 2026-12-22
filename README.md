@@ -21,6 +21,7 @@ Perch にツールを載せるための決まり（v1）と、その実装。
    - `provider`: `PerchToolProvider`。メニューバーに出す要約（アイコン・1 行の状態・説明・操作・値）と、操作の実行。
      - `status()` でダッシュボードに出す状態（`PerchToolStatusItem` の配列。項目名・値・アイコン・`tone` は `neutral` / `good` / `warning` / `bad`）を返せる。省略すると要約の説明を出す。PerchKit 1.1.0 から。
      - 要約と状態を同じ時点の値から作るときは `report()` を実装する（既定は `summary()` と `status()` を順に呼ぶ）。PerchKit 1.2.0 から。
+     - 要約や状態が変わるたびに `changes()` で値を流すと、Perch はそのたびにそのツールだけ読み直す。実装しない（nil を返す）ツールは、Perch が 5 秒ごとに読み直す。PerchKit 1.3.0 から。
 4. **アプリは CLI を受け付ける。** `main` で `PerchToolCLI.handle(CommandLine.arguments, provider:)` を呼ぶ。
    - `--summary`: 要約を JSON で出す。`status` に `status()` の結果が入る。
    - `--perform <操作 ID>`: 操作を実行する。
