@@ -18,44 +18,37 @@ struct ContentView: View {
                         Label(tool.localizedName, systemImage: state.summaries.summaries[tool]?.symbol ?? "puzzlepiece")
                             .tag(SidebarItem.tool(tool))
                     }
+                    ForEach(state.toolsToEnable) { tool in
+                        Button("\(tool.name) を有効にする…", systemImage: "exclamationmark.circle") {
+                            state.showsBrowser = true
+                        }
+                    }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Button("ツールを管理…") { state.showsBrowser = true }
-                    Button("git から取り込む…") { state.showsImporter = true }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220)
+            .toolbar {
+                ToolbarItemGroup {
+                    Button("git から取り込む…", systemImage: "plus") { state.showsImporter = true }
+                    Button("有効・無効を切り替える…", systemImage: "switch.2") { state.showsBrowser = true }
                 }
-                .buttonStyle(.borderless)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         } detail: {
             switch state.selection {
             case .tool(let tool):
-                ExtensionView(identity: tool, sceneID: "settings")
-                    .id(tool)
+                ToolDetail(tool: tool, state: state)
             case .dashboard, nil:
-                if let message = store.errorMessage {
-                    ContentUnavailableView("読み込めません", systemImage: "exclamationmark.triangle", description: Text(message))
-                } else {
-                    DashboardView(state: state)
-                }
+                DashboardView(state: state)
             }
         }
         .frame(minWidth: 640, minHeight: 420)
         .sheet(isPresented: $state.showsBrowser) {
-            VStack(spacing: 0) {
-                ExtensionBrowserView()
-                    .frame(width: 520, height: 360)
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("閉じる") { state.showsBrowser = false }
-                        .keyboardShortcut(.defaultAction)
+            ExtensionBrowserView()
+                .frame(width: 520, height: 360)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完了") { state.showsBrowser = false }
+                    }
                 }
-                .padding()
-            }
         }
         .sheet(isPresented: $state.showsImporter) {
             ImportView(state: state)
@@ -68,31 +61,72 @@ struct ContentView: View {
     }
 }
 
+/// ツールの設定画面。git から取り込んだツールは、版と更新の操作をツールバーに出す。
+private struct ToolDetail: View {
+    let tool: AppExtensionIdentity
+    let state: AppState
+
+    var body: some View {
+        let installed = state.installedTool(for: tool)
+        ExtensionView(identity: tool, sceneID: "settings")
+            .id(tool)
+            .navigationTitle(tool.localizedName)
+            .navigationSubtitle(installed.map(Self.versionText) ?? "")
+            .toolbar {
+                if let installed {
+                    ToolbarItemGroup {
+                        Toggle("自動更新", isOn: Binding(
+                            get: { installed.autoUpdate },
+                            set: { state.installer.setAutoUpdate($0, for: installed) }
+                        ))
+                        .disabled(!installed.version.canUpdate)
+                        if state.installer.runningURL == installed.url {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button("取り込み直す", systemImage: "arrow.clockwise") {
+                                Task { await state.installer.install(installed.url, version: installed.version, autoUpdate: installed.autoUpdate) }
+                            }
+                            .disabled(state.installer.runningURL != nil)
+                        }
+                    }
+                }
+            }
+    }
+
+    private static func versionText(_ tool: InstalledTool) -> String {
+        let ref = tool.resolvedRef.map { "（\($0)）" } ?? ""
+        return "\(tool.version.label)\(ref) · \(tool.commit.prefix(7))"
+    }
+}
+
 struct DashboardView: View {
     let state: AppState
 
     var body: some View {
-        if state.store.tools.isEmpty {
-            NoToolsView(state: state)
-        } else {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 16, alignment: .top)], spacing: 16) {
-                    ForEach(state.store.tools, id: \.self) { tool in
-                        ToolCard(tool: tool, state: state)
+        Group {
+            if state.store.tools.isEmpty {
+                NoToolsView(state: state)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 16, alignment: .top)], spacing: 16) {
+                        ForEach(state.store.tools, id: \.self) { tool in
+                            ToolCard(tool: tool, state: state)
+                        }
                     }
+                    .padding()
                 }
-                .padding()
-            }
-            .overlay(alignment: .bottom) {
-                if let message = state.summaries.errorMessage {
-                    Text(message)
-                        .foregroundStyle(.red)
-                        .padding(8)
-                        .background(.regularMaterial, in: .rect(cornerRadius: 8))
-                        .padding()
+                .overlay(alignment: .bottom) {
+                    if let message = state.summaries.errorMessage {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                            .padding(8)
+                            .background(.regularMaterial, in: .rect(cornerRadius: 8))
+                            .padding()
+                    }
                 }
             }
         }
+        .navigationTitle("ダッシュボード")
     }
 }
 
@@ -143,13 +177,13 @@ private struct ToolCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(4)
         } label: {
-            HStack {
-                Text(tool.localizedName).font(.title3.bold())
-                Spacer()
-                Button("設定", systemImage: "gearshape") { state.selection = .tool(tool) }
+            LabeledContent {
+                Button("設定を開く", systemImage: "gearshape") { state.selection = .tool(tool) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .help("設定を開く")
+            } label: {
+                Text(tool.localizedName).font(.title3.bold())
             }
         }
     }
@@ -171,11 +205,13 @@ private struct NoToolsView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("ツールがありません", systemImage: "puzzlepiece.extension")
+            Label("アプリケーションがありません", systemImage: "puzzlepiece.extension")
         } description: {
-            Text("ツールのアプリを入れたら、「ツールを管理…」で有効にしてください。")
+            Text("git から取り込んでください。")
+            if let message = state.store.errorMessage {
+                Text(message).font(.caption)
+            }
         } actions: {
-            Button("ツールを管理…") { state.showsBrowser = true }
             Button("git から取り込む…") { state.showsImporter = true }
         }
     }

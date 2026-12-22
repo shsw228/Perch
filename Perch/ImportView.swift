@@ -47,13 +47,8 @@ struct ImportView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("git から取り込む").font(.headline)
-            Text("ルートに perch-tool.json があるリポジトリを取得し、Release でビルドして Perch に入れます（~/Applications には置きません）。URL は github.com/owner/repo・owner/repo・https・ssh・ローカルのパスで指定できます。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            Form {
+        Form {
+            Section {
                 TextField("URL", text: $url, prompt: Text("github.com/owner/repo"))
                     .onChange(of: url) {
                         refs = nil
@@ -74,53 +69,56 @@ struct ImportView: View {
                     }
                 Toggle("自動で更新する", isOn: $autoUpdate)
                     .disabled(kind == .commit)
-            }
-            .formStyle(.columns)
-
-            HStack {
-                if let resolved = resolvedText {
-                    Text(resolved).font(.caption).foregroundStyle(.secondary)
+                LabeledContent("取り込む版") {
+                    Text(resolvedText ?? "—")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(refsError == nil ? .secondary : Color.red)
                 }
-                Spacer()
-                Button("取り込む") { install(url, version: version, autoUpdate: autoUpdate && kind != .commit) }
-                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty || version == nil || installer.runningURL != nil)
+            } footer: {
+                Text("ルートに perch-tool.json があるリポジトリを取得し、Release でビルドして Perch に入れます（~/Applications には置きません）。URL は github.com/owner/repo・owner/repo・https・ssh・ローカルのパスで指定できます。")
             }
 
-            if !installer.installed.isEmpty {
-                GroupBox("取り込んだツール") {
-                    ForEach(installer.installed) { tool in
-                        InstalledRow(tool: tool, installer: installer) {
-                            install(tool.url, version: tool.version, autoUpdate: tool.autoUpdate)
+            if installer.runningURL != nil || installer.message != nil || !installer.log.isEmpty {
+                Section("結果") {
+                    if let running = installer.runningURL {
+                        LabeledContent("\(running) をビルドしています…") {
+                            ProgressView().controlSize(.small)
                         }
+                    } else if let message = installer.message {
+                        Label(message.text, systemImage: message.isError ? "xmark.octagon" : "checkmark.circle")
+                            .foregroundStyle(message.isError ? .red : .green)
+                    }
+                    if !installer.log.isEmpty {
+                        ScrollView {
+                            Text(installer.log)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .defaultScrollAnchor(.bottom)
+                        .frame(height: 160)
                     }
                 }
             }
-
-            if let running = installer.runningURL {
-                ProgressView("\(running) をビルドしています…").controlSize(.small)
-            }
-            if let message = installer.message {
-                Text(message.text).foregroundStyle(message.isError ? .red : .green)
-            }
-            if !installer.log.isEmpty {
-                ScrollView {
-                    Text(installer.log)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .defaultScrollAnchor(.bottom)
-                .frame(height: 180)
-            }
-
-            HStack {
-                Spacer()
+        }
+        .formStyle(.grouped)
+        .navigationTitle("git から取り込む")
+        .frame(width: 600)
+        .fixedSize(horizontal: false, vertical: true)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
                 Button("閉じる") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("取り込む") {
+                    guard let version else { return }
+                    let autoUpdate = autoUpdate && kind != .commit
+                    Task { await installer.install(url, version: version, autoUpdate: autoUpdate) }
+                }
+                .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty || version == nil || installer.runningURL != nil)
             }
         }
-        .padding()
-        .frame(width: 600)
     }
 
     @ViewBuilder
@@ -129,15 +127,15 @@ struct ImportView: View {
         case .defaultBranch:
             EmptyView()
         case .upToNextMajor, .upToNextMinor, .exact:
-            HStack {
-                if let tags = refs?.sortedTags, !tags.isEmpty {
-                    Picker(kind == .exact ? "タグ" : "下限のタグ", selection: $value) {
-                        Text("選んでください").tag("")
-                        ForEach(tags, id: \.self) { Text($0).tag($0) }
-                    }
-                } else {
-                    TextField(kind == .exact ? "タグ" : "下限のバージョン", text: $value, prompt: Text("1.0.0"))
+            // タグを読めたかどうかで入力欄が変わっても、ラベルと幅は変えない。
+            let label = kind == .exact ? "タグ" : "下限のバージョン"
+            if let tags = refs?.sortedTags, !tags.isEmpty {
+                Picker(label, selection: $value) {
+                    Text("選んでください").tag("")
+                    ForEach(tags, id: \.self) { Text($0).tag($0) }
                 }
+            } else {
+                TextField(label, text: $value, prompt: Text("1.0.0"))
             }
         case .branch:
             TextField("ブランチ", text: $value, prompt: Text("main"))
@@ -151,7 +149,7 @@ struct ImportView: View {
         if let refsError { return refsError }
         guard let refs, let version, let resolved = try? refs.resolve(version) else { return nil }
         let ref = resolved.ref.map { "\($0) " } ?? ""
-        return "→ \(ref)\(resolved.commit.prefix(7))"
+        return "\(ref)\(resolved.commit.prefix(7))"
     }
 
     private func loadRefs() async {
@@ -164,39 +162,5 @@ struct ImportView: View {
         } catch {
             refsError = "リモートを読めません: \(error.localizedDescription)"
         }
-    }
-
-    private func install(_ url: String, version: ToolVersion?, autoUpdate: Bool) {
-        guard let version else { return }
-        Task { await installer.install(url, version: version, autoUpdate: autoUpdate) }
-    }
-}
-
-private struct InstalledRow: View {
-    let tool: InstalledTool
-    let installer: ToolInstaller
-    let reinstall: () -> Void
-
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(tool.name)
-                Text(tool.url).font(.caption).foregroundStyle(.secondary)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle("自動更新", isOn: Binding(
-                get: { tool.autoUpdate },
-                set: { installer.setAutoUpdate($0, for: tool) }
-            ))
-            .disabled(!tool.version.canUpdate)
-            Button("更新", action: reinstall)
-                .disabled(installer.runningURL != nil)
-        }
-    }
-
-    private var detail: String {
-        let ref = tool.resolvedRef.map { "（\($0)）" } ?? ""
-        return "\(tool.version.label)\(ref) · \(tool.commit.prefix(7))"
     }
 }

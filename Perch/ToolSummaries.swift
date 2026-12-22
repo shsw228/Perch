@@ -15,11 +15,15 @@ final class ToolSummaries {
             disconnect(tool)
         }
         for tool in tools {
-            do {
-                summaries[tool] = try await client(for: tool).summary()
-            } catch {
-                disconnect(tool)
-            }
+            await refresh(tool)
+        }
+    }
+
+    private func refresh(_ tool: AppExtensionIdentity) async {
+        do {
+            summaries[tool] = try await client(for: tool).summary()
+        } catch {
+            disconnect(tool)
         }
     }
 
@@ -30,7 +34,7 @@ final class ToolSummaries {
         } catch {
             errorMessage = "\(tool.localizedName)：\(action.title) に失敗しました（\(error.localizedDescription)）"
         }
-        await refresh([tool])
+        await refresh(tool)
     }
 
     func disconnectAll() {

@@ -11,7 +11,7 @@ struct PerchApp: App {
         Window("Perch", id: AppState.mainWindowID) {
             ContentView(state: state)
         }
-        .defaultLaunchBehavior(.suppressed)
+        .defaultLaunchBehavior(AppState.opensWindowAtLaunch ? .presented : .suppressed)
 
         MenuBarExtra("Perch", systemImage: "puzzlepiece.extension") {
             MenuContent(state: state)
@@ -27,6 +27,9 @@ struct PerchApp: App {
 @Observable
 final class AppState {
     static let mainWindowID = "main"
+    /// 自分で起動し直したときは、ウィンドウを開いた状態で戻る。
+    static let opensWindowAtLaunch = CommandLine.arguments.contains(relaunchArgument)
+    private static let relaunchArgument = "--open-window"
 
     let store = ToolStore()
     let summaries = ToolSummaries()
@@ -37,6 +40,10 @@ final class AppState {
 
     init() {
         installer = ToolInstaller { [summaries] in summaries.disconnectAll() }
+        installer.onInstalled = { [weak self] tool, isNew in
+            guard let self, isNew, !isVisible(tool) else { return }
+            relaunch()
+        }
         Task { await store.start() }
         Task {
             while !Task.isCancelled {
@@ -58,6 +65,39 @@ final class AppState {
     }
 }
 
+extension AppState {
+    /// 取り込んだツールの拡張。拡張のバンドル ID はアプリのバンドル ID で始まる。
+    func identity(of tool: InstalledTool) -> AppExtensionIdentity? {
+        guard let appID = Bundle(url: ToolInstaller.appURL(of: tool))?.bundleIdentifier else { return nil }
+        return store.tools.first { $0.bundleIdentifier.hasPrefix(appID + ".") }
+    }
+
+    func installedTool(for identity: AppExtensionIdentity) -> InstalledTool? {
+        installer.installed.first { self.identity(of: $0) == identity }
+    }
+
+    func isVisible(_ tool: InstalledTool) -> Bool {
+        identity(of: tool) != nil
+    }
+
+    /// 取り込んだのに一覧に出ていないツール。起動し直しても出なければ、本人が無効にしている。
+    var toolsToEnable: [InstalledTool] {
+        installer.installed.filter { !isVisible($0) }
+    }
+
+    /// 動いている Perch は、あとから登録された拡張を拾わない。新しいプロセスなら拾うので、終わるのを待って開き直す。
+    private func relaunch() {
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = [
+            "-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; open \"$0\" --args \(Self.relaunchArgument)",
+            Bundle.main.bundlePath,
+        ]
+        guard (try? process.run()) != nil else { return }
+        NSApp.terminate(nil)
+    }
+}
+
 enum SidebarItem: Hashable {
     case dashboard
     case tool(AppExtensionIdentity)
@@ -71,7 +111,7 @@ struct MenuContent: View {
 
     var body: some View {
         if state.store.tools.isEmpty {
-            Text("ツールがありません")
+            Text("アプリケーションがありません")
         }
         ForEach(state.store.tools, id: \.self) { tool in
             let summary = state.summaries.summaries[tool]
@@ -105,10 +145,6 @@ struct MenuContent: View {
         Divider()
         Button("ダッシュボード…") {
             state.selection = .dashboard
-            showWindow()
-        }
-        Button("ツールを管理…") {
-            state.showsBrowser = true
             showWindow()
         }
         Button("Perch の設定…") {
@@ -168,29 +204,29 @@ struct PerchSettingsView: View {
 
     var body: some View {
         Form {
-            Section("ツールの更新") {
+            Section {
                 Picker("更新を確認する間隔", selection: $interval) {
                     ForEach(UpdateCheckInterval.allCases) { Text($0.label).tag($0.rawValue) }
                 }
                 LabeledContent("前回の確認") {
-                    Text(installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
-                }
-                HStack {
-                    Button("今すぐ確認") {
-                        checking = true
-                        Task {
-                            result = await installer.checkForUpdates()
-                            checking = false
-                        }
-                    }
-                    .disabled(checking || installer.runningURL != nil)
                     if checking {
                         ProgressView().controlSize(.small)
+                    } else {
+                        Text(installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
                     }
                 }
+                Button("今すぐ確認") {
+                    checking = true
+                    Task {
+                        result = await installer.checkForUpdates()
+                        checking = false
+                    }
+                }
+                .disabled(checking || installer.runningURL != nil)
+            } header: {
+                Text("ツールの更新")
+            } footer: {
                 Text("自動更新がオンのツールは確認したときに取り込み直します。オフのツールは、メニューに「アップデートがあります」と出します。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

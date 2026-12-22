@@ -184,9 +184,21 @@ final class ToolInstaller {
     private(set) var lastChecked: Date?
 
     @ObservationIgnored private let beforeReplacing: @MainActor () -> Void
+    /// 入れ終わったときに呼ぶ。2 つめの引数は、初めて入れたかどうか。
+    @ObservationIgnored var onInstalled: (@MainActor (InstalledTool, Bool) -> Void)?
 
     private static let base = URL.applicationSupportDirectory.appending(path: "Perch")
+
+    static func appURL(of tool: InstalledTool) -> URL {
+        base.appending(path: "Tools/\(tool.product)")
+    }
     private static let listURL = base.appending(path: "installed.json")
+    /// 直近の取り込みのログ。画面を閉じたあとでも原因を追えるよう残す。
+    private static let logURL = base.appending(path: "last-install.log")
+
+    private func saveLog() {
+        try? Data(log.utf8).write(to: Self.logURL)
+    }
     private static let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
     /// `beforeReplacing` は入れ替える直前に呼ぶ。動いている拡張を止めるのに使う。
@@ -247,14 +259,19 @@ final class ToolInstaller {
         defer { runningURL = nil }
         do {
             let tool = try await build(url, version: version, autoUpdate: autoUpdate)
+            let isNew = !installed.contains { $0.url == url }
             installed.removeAll { $0.url == url }
             installed.append(tool)
             updates.removeAll { $0.tool.url == url }
             try save()
-            message = ("\(tool.name) を入れました。新しいツールは「ツールを管理…」で有効にしてください。", false)
+            message = ("\(tool.name) を入れました。", false)
+            saveLog()
+            onInstalled?(tool, isNew)
             return true
         } catch {
             message = (error.localizedDescription, true)
+            logLines.append("失敗: \(error.localizedDescription)")
+            saveLog()
             return false
         }
     }
@@ -354,8 +371,8 @@ final class ToolInstaller {
             try fileManager.removeItem(at: destination)
         }
         try await run("ditto", built.path, destination.path)
-        // ビルドした側の登録が残ると、拡張がそちらから起動される。
-        try await run(Self.lsregister, "-u", built.path)
+        // ビルドした側の登録が残ると、拡張がそちらから起動される。登録されていなければ失敗するが、それでよい。
+        try? await run(Self.lsregister, "-u", built.path)
         // -R -trusted を付けないと、中の拡張が登録されず Perch から見えない。
         try await run(Self.lsregister, "-f", "-R", "-trusted", destination.path)
         if let arguments = manifest.postInstallArguments, !arguments.isEmpty {
