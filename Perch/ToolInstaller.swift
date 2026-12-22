@@ -275,7 +275,8 @@ final class ToolInstaller {
         try await run("ditto", built.path, destination.path)
         // ビルドした側の登録が残ると、拡張がそちらから起動される。
         try await run(Self.lsregister, "-u", built.path)
-        try await run(Self.lsregister, "-f", destination.path)
+        // -R -trusted を付けないと、中の拡張が登録されず Perch から見えない。
+        try await run(Self.lsregister, "-f", "-R", "-trusted", destination.path)
 
         return InstalledTool(
             url: url, name: manifest.name, product: manifest.product,

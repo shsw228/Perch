@@ -22,6 +22,15 @@ struct ImportView: View {
         case commit = "コミット（Revision）"
 
         var id: Self { self }
+
+        var usesTags: Bool {
+            [.upToNextMajor, .upToNextMinor, .exact].contains(self)
+        }
+    }
+
+    private struct TagsKey: Equatable {
+        let url: String
+        let usesTags: Bool
     }
 
     private var version: ToolVersion? {
@@ -46,12 +55,23 @@ struct ImportView: View {
 
             Form {
                 TextField("URL", text: $url, prompt: Text("github.com/owner/repo"))
-                    .onSubmit(loadRefs)
-                    .onChange(of: url) { refs = nil }
+                    .onChange(of: url) {
+                        refs = nil
+                        refsError = nil
+                        if kind.usesTags { value = "" }
+                    }
                 Picker("バージョン", selection: $kind) {
                     ForEach(VersionKind.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .onChange(of: kind) { old, new in
+                    if old.usesTags != new.usesTags { value = "" }
+                }
                 versionField
+                    .task(id: TagsKey(url: url, usesTags: kind.usesTags)) {
+                        guard kind.usesTags, refs == nil else { return }
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if !Task.isCancelled { await loadRefs() }
+                    }
                 Toggle("自動で更新する", isOn: $autoUpdate)
                     .disabled(kind == .commit)
             }
@@ -118,8 +138,6 @@ struct ImportView: View {
                 } else {
                     TextField(kind == .exact ? "タグ" : "下限のバージョン", text: $value, prompt: Text("1.0.0"))
                 }
-                Button("タグを読む", action: loadRefs)
-                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         case .branch:
             TextField("ブランチ", text: $value, prompt: Text("main"))
@@ -136,20 +154,15 @@ struct ImportView: View {
         return "→ \(ref)\(resolved.commit.prefix(7))"
     }
 
-    private func loadRefs() {
-        let url = url
+    private func loadRefs() async {
         guard !url.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        Task {
-            do {
-                refs = try await installer.remoteRefs(url)
-                refsError = nil
-                if value.isEmpty, kind != .branch, kind != .commit, let newest = refs?.sortedTags.first {
-                    value = newest
-                }
-            } catch {
-                refs = nil
-                refsError = "リモートを読めません: \(error.localizedDescription)"
+        do {
+            refs = try await installer.remoteRefs(url)
+            if value.isEmpty, kind.usesTags, let newest = refs?.sortedTags.first {
+                value = newest
             }
+        } catch {
+            refsError = "リモートを読めません: \(error.localizedDescription)"
         }
     }
 
