@@ -1,0 +1,41 @@
+name: Perch
+options:
+  bundleIdPrefix: com.shsw228
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: 3S7EA557V7
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: Apple Development
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  PerchKit:
+    type: library.static
+    platform: macOS
+    sources: [Sources/PerchKit]
+
+  Perch:
+    type: application
+    platform: macOS
+    sources: [Perch]
+    dependencies:
+      - target: PerchKit
+    info:
+      path: Perch/Info.plist
+      properties:
+        CFBundleDisplayName: Perch
+        LSApplicationCategoryType: public.app-category.utilities
+        LSUIElement: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shsw228.perch
+        PRODUCT_NAME: Perch
+        EX_ENABLE_EXTENSION_POINT_GENERATION: YES
+    scheme: {}
+
