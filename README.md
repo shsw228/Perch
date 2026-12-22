@@ -1,6 +1,6 @@
 # Perch
 
-メニューバーに常駐し、ツール（ExtensionKit の拡張）の状態と操作をまとめて出すアプリ。
+メニューバーに常駐し、ツール（ExtensionKit の拡張）の状態と操作をまとめて出すアプリ。ウィンドウには、各ツールの状態を並べる「ダッシュボード」と、ツールごとの設定を開く「アプリケーション」のタブがある。
 
 - `Perch/`: アプリ本体。`project.yml` から XcodeGen で `Perch.xcodeproj` を作る。
 - `Sources/PerchKit/`: ツールが使うパッケージ PerchKit。リポジトリのルートの `Package.swift` で提供する。
@@ -19,8 +19,9 @@ Perch にツールを載せるための決まり（v1）と、その実装。
 3. **`PerchTool` で次の 2 つを返す。**
    - `settings`: Perch のウィンドウに出す設定画面（シーン ID `settings`）。
    - `provider`: `PerchToolProvider`。メニューバーに出す要約（アイコン・1 行の状態・説明・操作・値）と、操作の実行。
+     - `status()` でダッシュボードに出す状態（`PerchToolStatusItem` の配列。項目名・値・アイコン・`tone` は `neutral` / `good` / `warning` / `bad`）を返せる。省略すると要約の説明を出す。PerchKit 1.1.0 から。
 4. **アプリは CLI を受け付ける。** `main` で `PerchToolCLI.handle(CommandLine.arguments, provider:)` を呼ぶ。
-   - `--summary`: 要約を JSON で出す。
+   - `--summary`: 要約を JSON で出す。`status` に `status()` の結果が入る。
    - `--perform <操作 ID>`: 操作を実行する。
    - 要約の `values` に、スクリプトが読む値を入れる。キーの意味はツールの README に書く。
 5. **リポジトリのルートに `perch-tool.json` を置く。** Perch が git から取り込むときに読む。

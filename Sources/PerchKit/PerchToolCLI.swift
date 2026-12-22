@@ -5,7 +5,7 @@ public enum PerchToolCLI {
     /// `--summary` か `--perform` があれば処理して終わる。どちらもなければ何もせず戻る。
     public static func handle(_ arguments: [String], provider: some PerchToolProvider) {
         if arguments.contains("--summary") {
-            respond { await provider.summary() }
+            respond { await provider.summaryWithStatus() }
         }
         if let index = arguments.firstIndex(of: "--perform") {
             guard arguments.indices.contains(index + 1) else {

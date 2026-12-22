@@ -31,6 +31,7 @@ final class AppState {
     let store = ToolStore()
     let summaries = ToolSummaries()
     let installer: ToolInstaller
+    var tab = MainTab.dashboard
     var selection: AppExtensionIdentity?
     var showsBrowser = false
     var showsImporter = false
@@ -55,6 +56,17 @@ final class AppState {
                 }
             }
         }
+    }
+}
+
+enum MainTab: Hashable {
+    case dashboard, applications
+}
+
+extension AppState {
+    func openSettings(of tool: AppExtensionIdentity) {
+        selection = tool
+        tab = .applications
     }
 }
 
@@ -83,7 +95,7 @@ struct MenuContent: View {
                     Divider()
                 }
                 Button("設定を開く…") {
-                    state.selection = tool
+                    state.openSettings(of: tool)
                     showWindow()
                 }
             } label: {
@@ -98,7 +110,12 @@ struct MenuContent: View {
         }
         UpdatesSection(installer: state.installer)
         Divider()
+        Button("ダッシュボード…") {
+            state.tab = .dashboard
+            showWindow()
+        }
         Button("ツールを管理…") {
+            state.tab = .applications
             state.showsBrowser = true
             showWindow()
         }

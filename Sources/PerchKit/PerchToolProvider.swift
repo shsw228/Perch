@@ -9,6 +9,8 @@ public struct PerchToolSummary: Codable, Hashable, Sendable {
     public var actions: [PerchToolAction]
     /// スクリプトが読む値。キーの意味はツールごとに決める。
     public var values: [String: String]
+    /// ダッシュボードに出す状態。`PerchToolProvider.status()` の結果を Perch が入れるので、ツールは設定しない。
+    public internal(set) var status: [PerchToolStatusItem] = []
 
     public init(
         symbol: String,
@@ -22,6 +24,48 @@ public struct PerchToolSummary: Codable, Hashable, Sendable {
         self.detail = detail
         self.actions = actions
         self.values = values
+    }
+
+    // status を持たない古いツールの要約も読めるようにする。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        symbol = try container.decode(String.self, forKey: .symbol)
+        text = try container.decode(String.self, forKey: .text)
+        detail = try container.decodeIfPresent(String.self, forKey: .detail)
+        actions = try container.decodeIfPresent([PerchToolAction].self, forKey: .actions) ?? []
+        values = try container.decodeIfPresent([String: String].self, forKey: .values) ?? [:]
+        status = try container.decodeIfPresent([PerchToolStatusItem].self, forKey: .status) ?? []
+    }
+}
+
+/// ダッシュボードに並べる状態の 1 行（例: 「upfrontier」「VPN 不要」）。
+public struct PerchToolStatusItem: Codable, Hashable, Sendable, Identifiable {
+    public enum Tone: String, Codable, Sendable {
+        case neutral, good, warning, bad
+    }
+
+    public var id: String
+    public var label: String
+    public var value: String
+    /// SF Symbols の名前。
+    public var symbol: String?
+    public var tone: Tone
+
+    public init(id: String? = nil, label: String, value: String, symbol: String? = nil, tone: Tone = .neutral) {
+        self.id = id ?? label
+        self.label = label
+        self.value = value
+        self.symbol = symbol
+        self.tone = tone
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        label = try container.decode(String.self, forKey: .label)
+        value = try container.decode(String.self, forKey: .value)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? label
+        symbol = try container.decodeIfPresent(String.self, forKey: .symbol)
+        tone = (try? container.decodeIfPresent(Tone.self, forKey: .tone)) ?? .neutral
     }
 }
 
@@ -46,8 +90,24 @@ public struct PerchToolError: LocalizedError, Sendable {
 }
 
 public protocol PerchToolProvider: Sendable {
+    /// メニューに出す 1 行と操作。
     func summary() async -> PerchToolSummary
+    /// ダッシュボードに出す状態。既定では何も出さない。
+    func status() async -> [PerchToolStatusItem]
     func perform(_ actionID: String) async throws
+}
+
+public extension PerchToolProvider {
+    func status() async -> [PerchToolStatusItem] { [] }
+}
+
+extension PerchToolProvider {
+    /// Perch に渡す要約。XPC の形を変えないよう、状態は要約に入れて送る。
+    func summaryWithStatus() async -> PerchToolSummary {
+        var summary = await summary()
+        summary.status = await status()
+        return summary
+    }
 }
 
 // MARK: - XPC
@@ -66,7 +126,7 @@ final class PerchToolExporter<Provider: PerchToolProvider>: NSObject, PerchToolX
 
     func summary(reply: @escaping (Data?) -> Void) {
         Task {
-            reply(try? JSONEncoder().encode(await provider.summary()))
+            reply(try? JSONEncoder().encode(await provider.summaryWithStatus()))
         }
     }
 
