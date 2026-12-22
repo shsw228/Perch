@@ -184,8 +184,8 @@ final class ToolInstaller {
     private(set) var lastChecked: Date?
 
     @ObservationIgnored private let beforeReplacing: @MainActor () -> Void
-    /// 入れ終わったときに呼ぶ。2 つめの引数は、初めて入れたかどうか。
-    @ObservationIgnored var onInstalled: (@MainActor (InstalledTool, Bool) -> Void)?
+    /// 入れ替えた拡張には動いている Perch からつながらないので、入れたら Perch を起動し直す必要がある。
+    private(set) var needsRelaunch = false
 
     private static let base = URL.applicationSupportDirectory.appending(path: "Perch")
 
@@ -259,14 +259,13 @@ final class ToolInstaller {
         defer { runningURL = nil }
         do {
             let tool = try await build(url, version: version, autoUpdate: autoUpdate)
-            let isNew = !installed.contains { $0.url == url }
             installed.removeAll { $0.url == url }
             installed.append(tool)
             updates.removeAll { $0.tool.url == url }
             try save()
             message = ("\(tool.name) を入れました。", false)
             saveLog()
-            onInstalled?(tool, isNew)
+            needsRelaunch = true
             return true
         } catch {
             message = (error.localizedDescription, true)
@@ -363,6 +362,8 @@ final class ToolInstaller {
         if let bundleID = Bundle(url: built)?.bundleIdentifier {
             NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).forEach { $0.terminate() }
         }
+        // 拡張のプロセスは接続を切っても残ることがあり、残ると入れ替えたあとも古いまま応答しなくなる。
+        try? await run("pkill", "-f", Self.base.appending(path: "Tools/\(manifest.product)/Contents/Extensions/").path, logsOutput: false)
 
         let tools = Self.base.appending(path: "Tools")
         let destination = tools.appending(path: manifest.product)

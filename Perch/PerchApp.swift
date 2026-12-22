@@ -18,7 +18,7 @@ struct PerchApp: App {
         }
 
         Settings {
-            PerchSettingsView(installer: state.installer)
+            PerchSettingsView(state: state)
         }
     }
 }
@@ -40,10 +40,6 @@ final class AppState {
 
     init() {
         installer = ToolInstaller { [summaries] in summaries.disconnectAll() }
-        installer.onInstalled = { [weak self] tool, isNew in
-            guard let self, isNew, !isVisible(tool) else { return }
-            relaunch()
-        }
         Task { await store.start() }
         Task {
             while !Task.isCancelled {
@@ -59,6 +55,7 @@ final class AppState {
                 guard interval != .never else { continue }
                 if installer.lastChecked.map({ Date().timeIntervalSince($0) >= Double(interval.rawValue) }) ?? true {
                     await installer.checkForUpdates()
+                    relaunchIfNeeded()
                 }
             }
         }
@@ -85,8 +82,9 @@ extension AppState {
         installer.installed.filter { !isVisible($0) }
     }
 
-    /// 動いている Perch は、あとから登録された拡張を拾わない。新しいプロセスなら拾うので、終わるのを待って開き直す。
-    private func relaunch() {
+    /// ツールを入れたあと、ひと区切りついたところで呼ぶ。新しいプロセスなら入れ替えた拡張にもつながるので、終わるのを待って開き直す。
+    func relaunchIfNeeded() {
+        guard installer.needsRelaunch else { return }
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sh")
         process.arguments = [
@@ -141,7 +139,7 @@ struct MenuContent: View {
         if let message = state.summaries.errorMessage {
             Text(message)
         }
-        UpdatesSection(installer: state.installer)
+        UpdatesSection(state: state)
         Divider()
         Button("ダッシュボード…") {
             state.selection = .dashboard
@@ -173,7 +171,9 @@ struct MenuContent: View {
 }
 
 private struct UpdatesSection: View {
-    let installer: ToolInstaller
+    let state: AppState
+
+    private var installer: ToolInstaller { state.installer }
 
     var body: some View {
         if !installer.updates.isEmpty || installer.runningURL != nil {
@@ -185,7 +185,10 @@ private struct UpdatesSection: View {
             }
             ForEach(installer.updates) { update in
                 Button("\(update.tool.name) を更新（\(update.change)）") {
-                    Task { await installer.update(update) }
+                    Task {
+                        await installer.update(update)
+                        state.relaunchIfNeeded()
+                    }
                 }
                 .disabled(installer.runningURL != nil)
             }
@@ -197,10 +200,12 @@ private struct UpdatesSection: View {
 }
 
 struct PerchSettingsView: View {
-    let installer: ToolInstaller
+    let state: AppState
     @AppStorage(UpdateCheckInterval.key) private var interval = UpdateCheckInterval.day.rawValue
     @State private var checking = false
     @State private var result: UpdateCheckResult?
+
+    private var installer: ToolInstaller { state.installer }
 
     var body: some View {
         Form {
@@ -235,7 +240,8 @@ struct PerchSettingsView: View {
             isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } }),
             presenting: result
         ) { _ in
-            Button("OK") {}
+            // 更新したツールにつなぐには起動し直すので、結果を読んでもらってからにする。
+            Button("OK") { state.relaunchIfNeeded() }
         } message: { result in
             Text(Self.message(result))
         }

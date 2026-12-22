@@ -114,7 +114,10 @@ struct ImportView: View {
                 Button("取り込む") {
                     guard let version else { return }
                     let autoUpdate = autoUpdate && kind != .commit
-                    Task { await installer.install(url, version: version, autoUpdate: autoUpdate) }
+                    Task {
+                        await installer.install(url, version: version, autoUpdate: autoUpdate)
+                        state.relaunchIfNeeded()
+                    }
                 }
                 .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty || version == nil || installer.runningURL != nil)
             }

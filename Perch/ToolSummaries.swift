@@ -21,15 +21,46 @@ final class ToolSummaries {
 
     private func refresh(_ tool: AppExtensionIdentity) async {
         do {
-            summaries[tool] = try await client(for: tool).summary()
+            let client = try await client(for: tool)
+            summaries[tool] = try await Self.withTimeout { try await client.summary() }
         } catch {
             disconnect(tool)
         }
     }
 
+    private struct TimeoutError: Error {}
+
+    /// 拡張が返事をしないと XPC の呼び出しは終わらないので、上限を過ぎたら諦める（呼び出し元で接続を切ると、呼び出しも終わる）。
+    private static func withTimeout<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let (results, continuation) = AsyncStream<Result<T, Error>>.makeStream()
+        let work = Task {
+            do {
+                continuation.yield(.success(try await operation()))
+            } catch {
+                continuation.yield(.failure(error))
+            }
+        }
+        let timer = Task {
+            try? await Task.sleep(for: .seconds(5))
+            continuation.yield(.failure(TimeoutError()))
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+            continuation.finish()
+        }
+        for await result in results {
+            return try result.get()
+        }
+        throw TimeoutError()
+    }
+
     func perform(_ action: PerchToolAction, on tool: AppExtensionIdentity) async {
         do {
-            try await client(for: tool).perform(action.id)
+            let client = try await client(for: tool)
+            try await Self.withTimeout { try await client.perform(action.id) }
             errorMessage = nil
         } catch {
             errorMessage = "\(tool.localizedName)：\(action.title) に失敗しました（\(error.localizedDescription)）"

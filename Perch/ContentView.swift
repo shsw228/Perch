@@ -84,7 +84,10 @@ private struct ToolDetail: View {
                             ProgressView().controlSize(.small)
                         } else {
                             Button("取り込み直す", systemImage: "arrow.clockwise") {
-                                Task { await state.installer.install(installed.url, version: installed.version, autoUpdate: installed.autoUpdate) }
+                                Task {
+                                    await state.installer.install(installed.url, version: installed.version, autoUpdate: installed.autoUpdate)
+                                    state.relaunchIfNeeded()
+                                }
                             }
                             .disabled(state.installer.runningURL != nil)
                         }
@@ -108,7 +111,7 @@ struct DashboardView: View {
                 NoToolsView(state: state)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 16, alignment: .top)], spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 16, alignment: .top)], spacing: 16) {
                         ForEach(state.store.tools, id: \.self) { tool in
                             ToolCard(tool: tool, state: state)
                         }
@@ -138,34 +141,25 @@ private struct ToolCard: View {
 
     var body: some View {
         GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let summary {
-                    Label(summary.text, systemImage: summary.symbol)
-                        .font(.headline)
-                    if !summary.status.isEmpty {
-                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                            ForEach(summary.status) { item in
-                                GridRow {
-                                    Text(item.label).foregroundStyle(.secondary)
-                                    Label {
-                                        Text(item.value)
-                                    } icon: {
-                                        if let symbol = item.symbol { Image(systemName: symbol) }
-                                    }
-                                    .foregroundStyle(item.tone.color)
-                                }
-                            }
+                    // 状態を返すツールは状態の行だけを出す。要約はメニュー用の 1 行で、状態と同じことを言う。
+                    if summary.status.isEmpty {
+                        Text(summary.text)
+                        if let detail = summary.detail {
+                            Text(detail).foregroundStyle(.secondary)
                         }
-                    } else if let detail = summary.detail {
-                        Text(detail).foregroundStyle(.secondary)
-                    }
-                    if !summary.actions.isEmpty {
-                        HStack {
-                            ForEach(summary.actions) { action in
-                                Button(action.title) {
-                                    Task { await state.summaries.perform(action, on: tool) }
+                    } else {
+                        ForEach(summary.status) { item in
+                            LabeledContent(item.label) {
+                                Label {
+                                    Text(item.value)
+                                } icon: {
+                                    if let symbol = item.symbol { Image(systemName: symbol) }
                                 }
+                                .foregroundStyle(item.tone.color)
                             }
+                            .labeledContentStyle(.spread)
                         }
                     }
                 } else {
@@ -173,20 +167,39 @@ private struct ToolCard: View {
                         .controlSize(.small)
                         .frame(maxWidth: .infinity, minHeight: 60)
                 }
+                Divider()
+                HStack {
+                    Spacer()
+                    ForEach(summary?.actions ?? []) { action in
+                        Button(action.title) {
+                            Task { await state.summaries.perform(action, on: tool) }
+                        }
+                    }
+                    Button("設定…") { state.selection = .tool(tool) }
+                }
+                .controlSize(.small)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(4)
         } label: {
-            LabeledContent {
-                Button("設定を開く", systemImage: "gearshape") { state.selection = .tool(tool) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("設定を開く")
-            } label: {
-                Text(tool.localizedName).font(.title3.bold())
-            }
+            Label(tool.localizedName, systemImage: summary?.symbol ?? "puzzlepiece")
+                .font(.headline)
         }
     }
+}
+
+/// Form の外では LabeledContent が詰めて並ぶので、項目名を左、値を右端に振る。
+private struct SpreadLabeledContentStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label.foregroundStyle(.secondary)
+            Spacer()
+            configuration.content
+        }
+    }
+}
+
+private extension LabeledContentStyle where Self == SpreadLabeledContentStyle {
+    static var spread: SpreadLabeledContentStyle { SpreadLabeledContentStyle() }
 }
 
 private extension PerchToolStatusItem.Tone {
