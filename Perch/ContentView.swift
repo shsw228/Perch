@@ -81,8 +81,9 @@ private struct ToolDetail: View {
 
     var body: some View {
         let installed = state.installedTool(for: tool)
-        ExtensionView(identity: tool, sceneID: "settings", relaunch: state.relaunch)
-            .id(tool)
+        ExtensionView(identity: tool, sceneID: "settings", state: state)
+            // 入れ替えたら（拡張は止めてある）画面を作り直して、新しい拡張につなぐ。
+            .id(SceneKey(tool: tool, installedAt: installed?.installedAt))
             .navigationTitle(state.store.name(of: tool))
             // git から取り込んだツールは、入っている版のボタンから取り込みの設定を開く。
             .toolbar {
@@ -104,6 +105,11 @@ private struct ToolDetail: View {
                 }
             }
     }
+}
+
+private struct SceneKey: Hashable {
+    let tool: AppExtensionIdentity
+    let installedAt: Date?
 }
 
 private struct TrailingIconLabelStyle: LabelStyle {
@@ -152,15 +158,18 @@ private struct ImportedToolSettings: View {
                     }
                 } label: {
                     Button("版の指定に合う最新を取り込み直す") {
-                        Task {
-                            await installer.install(tool.url, version: tool.version, autoUpdate: tool.autoUpdate)
-                            state.relaunchIfNeeded()
-                        }
+                        Task { await installer.install(tool.url, version: tool.version, autoUpdate: tool.autoUpdate) }
                     }
                     .disabled(installer.runningURL != nil)
                 }
+                if let staged = tool.staged {
+                    LabeledContent("次の起動で入れ替わる版") {
+                        Text(staged.label)
+                    }
+                    Button("Perch を再起動して入れ替える") { state.relaunchToApply() }
+                }
             } footer: {
-                Text("取り込み直したあと、Perch は起動し直します。")
+                Text("取り込み直した版は、動いている Perch では使えないので、次に Perch を起動したときに入れ替わります。")
             }
         }
         .formStyle(.grouped)
@@ -326,31 +335,34 @@ private struct NoToolsView: View {
 enum ExtensionSceneState {
     case connecting
     case active
-    case disconnected(String)
+    /// 拡張が終わった（入れ替えで止めた、など）。
+    case ended
+    case failed(String)
 }
 
 struct ExtensionView: View {
     let identity: AppExtensionIdentity
     let sceneID: String
-    let relaunch: () -> Void
-    @State private var state = ExtensionSceneState.connecting
+    let state: AppState
+    @State private var sceneState = ExtensionSceneState.connecting
 
     var body: some View {
-        ExtensionHost(identity: identity, sceneID: sceneID, state: $state)
+        ExtensionHost(identity: identity, sceneID: sceneID, state: $sceneState)
             .overlay {
-                switch state {
+                switch sceneState {
                 case .connecting:
                     ProgressView()
                 case .active:
                     EmptyView()
-                case .disconnected(let reason):
-                    // ツールを入れ替えた直後は、システムがこの Perch の持つ拡張の情報を受け付けないことがあり、起動し直すしかない。
+                case .ended:
+                    ContentUnavailableView("画面を出せません", systemImage: "exclamationmark.triangle", description: Text("拡張が終了しました"))
+                case .failed(let reason):
                     ContentUnavailableView {
                         Label("画面を出せません", systemImage: "exclamationmark.triangle")
                     } description: {
                         Text(reason)
                     } actions: {
-                        Button("Perch を起動し直す", action: relaunch)
+                        Button("Perch を起動し直す") { state.relaunch(selecting: identity) }
                     }
                 }
             }
@@ -392,9 +404,13 @@ private struct ExtensionHost: NSViewControllerRepresentable {
         }
 
         func hostViewControllerWillDeactivate(_ viewController: EXHostViewController, error: (any Error)?) {
-            let reason = error.map { String(describing: $0) } ?? "拡張が終了しました"
-            ExtensionHost.logger.error("\(self.identity.bundleIdentifier, privacy: .public): deactivated: \(reason, privacy: .public)")
-            state.wrappedValue = .disconnected(reason)
+            guard let error else {
+                ExtensionHost.logger.notice("\(self.identity.bundleIdentifier, privacy: .public): ended")
+                state.wrappedValue = .ended
+                return
+            }
+            ExtensionHost.logger.error("\(self.identity.bundleIdentifier, privacy: .public): failed: \(String(describing: error), privacy: .public)")
+            state.wrappedValue = .failed(String(describing: error))
         }
     }
 }

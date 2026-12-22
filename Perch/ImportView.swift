@@ -88,6 +88,9 @@ struct ImportView: View {
                     } else if let message = installer.message {
                         Label(message.text, systemImage: message.isError ? "xmark.octagon" : "checkmark.circle")
                             .foregroundStyle(message.isError ? .red : .green)
+                        if !message.isError, installer.needsRelaunch {
+                            Button("Perch を再起動する") { state.relaunchToApply() }
+                        }
                     }
                     if !installer.log.isEmpty {
                         ScrollView {
@@ -114,10 +117,7 @@ struct ImportView: View {
                 Button("取り込む") {
                     guard let version else { return }
                     let autoUpdate = autoUpdate && kind != .commit
-                    Task {
-                        await installer.install(url, version: version, autoUpdate: autoUpdate)
-                        state.relaunchIfNeeded()
-                    }
+                    Task { await installer.install(url, version: version, autoUpdate: autoUpdate) }
                 }
                 .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty || version == nil || installer.runningURL != nil)
             }

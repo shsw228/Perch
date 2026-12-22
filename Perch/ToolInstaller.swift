@@ -54,8 +54,19 @@ struct InstalledTool: Codable, Hashable, Identifiable {
     var autoUpdate: Bool
     /// 入れた時刻。前の版の記録にはない。
     var installedAt: Date?
+    /// 用意したが、まだ入れ替えていない版。動いている Perch は入れ替えた拡張の画面を出せないので、次に起動したときに入れ替える。
+    var staged: StagedVersion?
 
     var id: String { url }
+}
+
+struct StagedVersion: Codable, Hashable {
+    var resolvedRef: String?
+    var commit: String
+    var launchAgents: [String]
+    var postInstallArguments: [String]
+
+    var label: String { resolvedRef ?? String(commit.prefix(7)) }
 }
 
 struct AvailableUpdate: Hashable, Identifiable {
@@ -188,12 +199,11 @@ final class ToolInstaller {
     private(set) var lastChecked: Date?
 
     @ObservationIgnored private let beforeReplacing: @MainActor () -> Void
-    /// 入れ替えた拡張には動いている Perch からつながらないので、起動したあとにツールを入れたら Perch を起動し直す。
-    /// 同じ版を入れ直しても入れ替わるので、版ではなく入れた時刻で見る。
-    @ObservationIgnored private let launchedAt = Date()
+    /// 起動し直すと反映されるものがあるか。動いている Perch は、起動したあとに登録した拡張も、入れ替えた拡張も扱えない。
+    @ObservationIgnored private let urlsAtLaunch: Set<String>
 
     var needsRelaunch: Bool {
-        installed.contains { ($0.installedAt ?? .distantPast) > launchedAt }
+        installed.contains { $0.staged != nil || !urlsAtLaunch.contains($0.url) }
     }
 
     private static let base = URL.applicationSupportDirectory.appending(path: "Perch")
@@ -213,7 +223,9 @@ final class ToolInstaller {
     /// `beforeReplacing` は入れ替える直前に呼ぶ。動いている拡張を止めるのに使う。
     init(beforeReplacing: @escaping @MainActor () -> Void) {
         self.beforeReplacing = beforeReplacing
-        installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
+        let installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
+        urlsAtLaunch = Set(installed.map(\.url))
+        self.installed = installed
     }
 
     /// git に渡せる形に揃える。`github.com/owner/repo` と `owner/repo`（GitHub とみなす）は https にする。
@@ -272,7 +284,9 @@ final class ToolInstaller {
             installed.append(tool)
             updates.removeAll { $0.tool.url == url }
             try save()
-            message = ("\(tool.name) を入れました。", false)
+            message = tool.staged == nil
+                ? ("\(tool.name) を入れました。Perch を再起動すると使えます。", false)
+                : ("\(tool.name) の新しい版を用意しました。Perch を再起動すると入れ替わります。", false)
             saveLog()
             return true
         } catch {
@@ -297,7 +311,8 @@ final class ToolInstaller {
         for tool in installed where tool.version.canUpdate {
             do {
                 let resolved = try await remoteRefs(tool.url).resolve(tool.version)
-                if resolved.commit != tool.commit {
+                // 用意済みの版があれば、それと比べる。
+                if resolved.commit != (tool.staged?.commit ?? tool.commit) {
                     result.available.append(AvailableUpdate(tool: tool, ref: resolved.ref, commit: resolved.commit))
                 }
             } catch {
@@ -307,7 +322,7 @@ final class ToolInstaller {
         updates = result.available
         for update in result.available where update.tool.autoUpdate {
             if await install(update.tool.url, version: update.tool.version, autoUpdate: true) {
-                result.updated.append("\(update.tool.name)（\(update.change)）")
+                result.updated.append("\(update.tool.name)（\(update.change)、再起動で入れ替わります）")
                 result.available.removeAll { $0.id == update.id }
             } else {
                 result.failed.append("\(update.tool.name): \(message?.text ?? "更新に失敗しました")")
@@ -363,35 +378,89 @@ final class ToolInstaller {
             throw InstallError(message: "ビルドした \(manifest.product) が見つかりません。")
         }
 
-        beforeReplacing()
-        for label in manifest.launchAgents ?? [] {
-            try? await run("launchctl", "kill", "SIGTERM", "gui/\(getuid())/\(label)")
+        let destination = Self.base.appending(path: "Tools/\(manifest.product)")
+        if fileManager.fileExists(atPath: destination.path), var current = installed.first(where: { $0.url == url }) {
+            // 入っているツールの更新は、用意だけして次に起動したときに入れ替える。
+            // アプリとして登録されないよう、アーカイブにしておく（登録されると、拡張がそちらから起動されることがある）。
+            let archive = Self.stagedArchive(for: manifest.product)
+            try? fileManager.removeItem(at: archive)
+            try fileManager.createDirectory(at: archive.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try await run("ditto", "-c", "-k", "--keepParent", built.path, archive.path)
+            // ビルドした側の登録が残ると、拡張がそちらから起動される。登録されていなければ失敗するが、それでよい。
+            try? await run(Self.lsregister, "-u", built.path)
+            current.version = version
+            current.autoUpdate = autoUpdate
+            current.staged = StagedVersion(
+                resolvedRef: resolved.ref, commit: commit,
+                launchAgents: manifest.launchAgents ?? [], postInstallArguments: manifest.postInstallArguments ?? []
+            )
+            return current
         }
-        if let bundleID = Bundle(url: built)?.bundleIdentifier {
-            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).forEach { $0.terminate() }
-        }
-        // 拡張のプロセスは接続を切っても残ることがあり、残ると入れ替えたあとも古いまま応答しなくなる。
-        try? await run("pkill", "-f", Self.base.appending(path: "Tools/\(manifest.product)/Contents/Extensions/").path, logsOutput: false)
 
-        let tools = Self.base.appending(path: "Tools")
-        let destination = tools.appending(path: manifest.product)
-        try fileManager.createDirectory(at: tools, withIntermediateDirectories: true)
-        if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.removeItem(at: destination)
-        }
-        try await run("ditto", built.path, destination.path)
-        // ビルドした側の登録が残ると、拡張がそちらから起動される。登録されていなければ失敗するが、それでよい。
+        try await place(
+            built, at: destination,
+            launchAgents: manifest.launchAgents ?? [], postInstallArguments: manifest.postInstallArguments ?? []
+        )
         try? await run(Self.lsregister, "-u", built.path)
-        // -R -trusted を付けないと、中の拡張が登録されず Perch から見えない。
-        try await run(Self.lsregister, "-f", "-R", "-trusted", destination.path)
-        if let arguments = manifest.postInstallArguments, !arguments.isEmpty {
-            try await run(["open", "-W", "-n", destination.path, "--args"] + arguments)
-        }
-
         return InstalledTool(
             url: url, name: manifest.name, product: manifest.product,
             version: version, resolvedRef: resolved.ref, commit: commit, autoUpdate: autoUpdate, installedAt: Date()
         )
+    }
+
+    /// ツールを止めて、`source` の中身を `destination` に置き、登録して、取り込んだあとの処理を走らせる。
+    private func place(_ source: URL, at destination: URL, launchAgents: [String], postInstallArguments: [String]) async throws {
+        beforeReplacing()
+        for label in launchAgents {
+            try? await run("launchctl", "kill", "SIGTERM", "gui/\(getuid())/\(label)")
+        }
+        if let bundleID = Bundle(url: source)?.bundleIdentifier {
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).forEach { $0.terminate() }
+        }
+        // 拡張のプロセスは接続を切っても残ることがあり、残ると入れ替えたあとも古いまま応答しなくなる。
+        try? await run("pkill", "-f", destination.appending(path: "Contents/Extensions/").path, logsOutput: false)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try await run("rsync", "-a", "--delete", source.path + "/", destination.path + "/")
+        } else {
+            try await run("ditto", source.path, destination.path)
+        }
+        // -R -trusted を付けないと、中の拡張が登録されず Perch から見えない。
+        try await run(Self.lsregister, "-f", "-R", "-trusted", destination.path)
+        if !postInstallArguments.isEmpty {
+            try await run(["open", "-W", "-n", destination.path, "--args"] + postInstallArguments)
+        }
+    }
+
+    /// Perch が起動したとき、拡張を見張り始める前に呼ぶ。用意しておいた版に入れ替える。
+    func applyStaged() async {
+        for tool in installed {
+            guard let staged = tool.staged else { continue }
+            let archive = Self.stagedArchive(for: tool.product)
+            let unpacked = Self.base.appending(path: "Staged/unpacked")
+            do {
+                try? FileManager.default.removeItem(at: unpacked)
+                try await run("ditto", "-x", "-k", archive.path, unpacked.path)
+                try await place(
+                    unpacked.appending(path: tool.product), at: Self.base.appending(path: "Tools/\(tool.product)"),
+                    launchAgents: staged.launchAgents, postInstallArguments: staged.postInstallArguments
+                )
+                guard let index = installed.firstIndex(of: tool) else { continue }
+                installed[index].resolvedRef = staged.resolvedRef
+                installed[index].commit = staged.commit
+                installed[index].installedAt = Date()
+                installed[index].staged = nil
+                try save()
+            } catch {
+                message = ("\(tool.name) を入れ替えられませんでした: \(error.localizedDescription)", true)
+            }
+            try? FileManager.default.removeItem(at: unpacked)
+            try? FileManager.default.removeItem(at: archive)
+        }
+    }
+
+    private static func stagedArchive(for product: String) -> URL {
+        base.appending(path: "Staged/\(product).zip")
     }
 
     private func save() throws {

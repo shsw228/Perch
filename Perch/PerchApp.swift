@@ -28,8 +28,12 @@ struct PerchApp: App {
 final class AppState {
     static let mainWindowID = "main"
     /// 自分で起動し直したときは、ウィンドウを開いた状態で戻る。
-    static let opensWindowAtLaunch = CommandLine.arguments.contains(relaunchArgument)
-    private static let relaunchArgument = "--open-window"
+    static let opensWindowAtLaunch = CommandLine.arguments.contains("--open-window")
+    /// 起動し直したときに選んでおくツール（拡張のバンドル ID）。値を別の引数にすると、開くファイルと受け取られてウィンドウが出ない。
+    private static let selectedAtLaunch = CommandLine.arguments
+        .first { $0.hasPrefix("--select=") }
+        .map { String($0.dropFirst("--select=".count)) }
+
 
     let store = ToolStore()
     let summaries = ToolSummaries()
@@ -38,14 +42,26 @@ final class AppState {
     var settingsTab = SettingsTab.general
     var showsImporter = false
     @ObservationIgnored private var updateCheck: Task<Void, Never>?
+    @ObservationIgnored private var pendingSelection = AppState.selectedAtLaunch
 
     init() {
         installer = ToolInstaller { [summaries] in summaries.disconnectAll() }
-        Task { await store.start() }
+        // 用意しておいた版への入れ替えは、拡張を見張り始める前に済ませる（見張り始めたあとに入れ替えると画面を出せない）。
+        Task { [store, installer] in
+            await installer.applyStaged()
+            await store.start()
+        }
         // ツールが増減したらすぐ読む。そのあとは、ツールが知らせてきたときに読む（ToolSummaries）。
-        Task { [store, summaries] in
+        Task { [weak self, store, summaries] in
             for await tools in Observations({ store.tools }) {
+                self?.selectPending(in: tools)
                 await summaries.refresh(tools)
+            }
+        }
+        // ツールを入れ替えたら（拡張は止めてある）、つなぎ直して読む。
+        Task { [store, summaries, installer] in
+            for await _ in Observations({ installer.installed }) {
+                await summaries.refresh(store.tools)
             }
         }
         // 確認の間隔を変えたら、次の確認の予定を立て直す。
@@ -57,6 +73,12 @@ final class AppState {
         scheduleUpdateCheck()
     }
 
+    private func selectPending(in tools: [AppExtensionIdentity]) {
+        guard let id = pendingSelection, let tool = tools.first(where: { $0.bundleIdentifier == id }) else { return }
+        selection = .tool(tool)
+        pendingSelection = nil
+    }
+
     /// 前回の確認から間隔が経つ時刻まで眠り、来たら 1 回だけ確認する。
     func scheduleUpdateCheck() {
         updateCheck?.cancel()
@@ -66,10 +88,7 @@ final class AppState {
         updateCheck = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
             guard !Task.isCancelled, let self else { return }
-            // 別の操作で入れたものは、その操作の区切りで起動し直すので、ここでは自分で更新したときだけにする。
-            if await !installer.checkForUpdates().updated.isEmpty {
-                relaunchIfNeeded()
-            }
+            await installer.checkForUpdates()
             scheduleUpdateCheck()
         }
     }
@@ -95,19 +114,24 @@ extension AppState {
         installer.installed.filter { !isVisible($0) }
     }
 
-    /// ツールを入れたあと、ひと区切りついたところで呼ぶ。新しいプロセスなら入れ替えた拡張にもつながるので、終わるのを待って開き直す。
-    func relaunchIfNeeded() {
-        guard installer.needsRelaunch else { return }
-        relaunch()
+    /// 用意した版を入れ替えたり、新しく入れたツールを使えるようにしたりするために、ユーザーが頼んだときに起動し直す。今の画面に戻す。
+    func relaunchToApply() {
+        if case .tool(let tool) = selection {
+            relaunch(selecting: tool)
+        } else {
+            relaunch()
+        }
     }
 
-    func relaunch() {
+    func relaunch(selecting tool: AppExtensionIdentity? = nil) {
+        var arguments = ["--open-window"]
+        if let tool { arguments.append("--select=\(tool.bundleIdentifier)") }
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sh")
         process.arguments = [
-            "-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; open \"$0\" --args \(Self.relaunchArgument)",
+            "-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; open \"$0\" --args \"$@\"",
             Bundle.main.bundlePath,
-        ]
+        ] + arguments
         guard (try? process.run()) != nil else { return }
         // シートが開いたままだと終了できないので、先に閉じる。
         showsImporter = false
@@ -171,6 +195,11 @@ struct MenuContent: View {
             Text(message)
         }
         UpdatesSection(state: state)
+        if state.installer.needsRelaunch {
+            Divider()
+            Text("再起動すると反映されるツールがあります")
+            Button("Perch を再起動して反映") { state.relaunchToApply() }
+        }
         Divider()
         Button("ダッシュボード…") {
             state.selection = .dashboard
@@ -228,10 +257,7 @@ private struct UpdatesSection: View {
             }
             ForEach(installer.updates) { update in
                 Button("\(update.tool.name) を更新（\(update.change)）") {
-                    Task {
-                        await installer.update(update)
-                        state.relaunchIfNeeded()
-                    }
+                    Task { await installer.update(update) }
                 }
                 .disabled(installer.runningURL != nil)
             }
@@ -274,7 +300,7 @@ struct PerchSettingsView: View {
 }
 
 extension AppState {
-    /// メニューから確かめたときは、結果をアラートで出す。更新したツールにつなぐには起動し直すので、読んでもらってからにする。
+    /// メニューから確かめたときは、結果をアラートで出す。
     func checkForUpdatesAndReport() async {
         let result = await installer.checkForUpdates()
         scheduleUpdateCheck()
@@ -283,7 +309,6 @@ extension AppState {
         alert.informativeText = Self.message(of: result)
         NSApp.activate()
         alert.runModal()
-        relaunchIfNeeded()
     }
 
     private static func title(of result: UpdateCheckResult) -> String {
