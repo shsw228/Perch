@@ -6,13 +6,41 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var state: AppState
 
+    private var store: ToolStore { state.store }
+
     var body: some View {
-        TabView(selection: $state.tab) {
-            Tab("ダッシュボード", systemImage: "square.grid.2x2", value: MainTab.dashboard) {
-                DashboardView(state: state)
+        NavigationSplitView {
+            List(selection: $state.selection) {
+                Label("ダッシュボード", systemImage: "square.grid.2x2")
+                    .tag(SidebarItem.dashboard)
+                Section("アプリケーション") {
+                    ForEach(store.tools, id: \.self) { tool in
+                        Label(tool.localizedName, systemImage: state.summaries.summaries[tool]?.symbol ?? "puzzlepiece")
+                            .tag(SidebarItem.tool(tool))
+                    }
+                }
             }
-            Tab("アプリケーション", systemImage: "puzzlepiece.extension", value: MainTab.applications) {
-                ApplicationsView(state: state)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
+            .safeAreaInset(edge: .bottom) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Button("ツールを管理…") { state.showsBrowser = true }
+                    Button("git から取り込む…") { state.showsImporter = true }
+                }
+                .buttonStyle(.borderless)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } detail: {
+            switch state.selection {
+            case .tool(let tool):
+                ExtensionView(identity: tool, sceneID: "settings")
+                    .id(tool)
+            case .dashboard, nil:
+                if let message = store.errorMessage {
+                    ContentUnavailableView("読み込めません", systemImage: "exclamationmark.triangle", description: Text(message))
+                } else {
+                    DashboardView(state: state)
+                }
             }
         }
         .frame(minWidth: 640, minHeight: 420)
@@ -31,6 +59,11 @@ struct ContentView: View {
         }
         .sheet(isPresented: $state.showsImporter) {
             ImportView(state: state)
+        }
+        .onChange(of: store.tools) { _, tools in
+            if case .tool(let tool) = state.selection, !tools.contains(tool) {
+                state.selection = .dashboard
+            }
         }
     }
 }
@@ -102,7 +135,9 @@ private struct ToolCard: View {
                         }
                     }
                 } else {
-                    Text("応答を待っています…").foregroundStyle(.secondary)
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, minHeight: 60)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -111,7 +146,7 @@ private struct ToolCard: View {
             HStack {
                 Text(tool.localizedName).font(.title3.bold())
                 Spacer()
-                Button("設定", systemImage: "gearshape") { state.openSettings(of: tool) }
+                Button("設定", systemImage: "gearshape") { state.selection = .tool(tool) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .help("設定を開く")
@@ -143,48 +178,6 @@ private struct NoToolsView: View {
             Button("ツールを管理…") { state.showsBrowser = true }
             Button("git から取り込む…") { state.showsImporter = true }
         }
-    }
-}
-
-struct ApplicationsView: View {
-    @Bindable var state: AppState
-
-    private var store: ToolStore { state.store }
-
-    var body: some View {
-        NavigationSplitView {
-            List(store.tools, id: \.self, selection: $state.selection) { tool in
-                Label(tool.localizedName, systemImage: state.summaries.summaries[tool]?.symbol ?? "puzzlepiece")
-            }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Button("ツールを管理…") { state.showsBrowser = true }
-                    Button("git から取り込む…") { state.showsImporter = true }
-                }
-                .buttonStyle(.borderless)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } detail: {
-            if let selection = state.selection {
-                ExtensionView(identity: selection, sceneID: "settings")
-                    .id(selection)
-            } else if let message = store.errorMessage {
-                ContentUnavailableView("読み込めません", systemImage: "exclamationmark.triangle", description: Text(message))
-            } else if store.tools.isEmpty {
-                NoToolsView(state: state)
-            } else {
-                ContentUnavailableView("ツールを選んでください", systemImage: "sidebar.left")
-            }
-        }
-        .onAppear(perform: selectFirstIfNeeded)
-        .onChange(of: store.tools) { _, _ in selectFirstIfNeeded() }
-    }
-
-    private func selectFirstIfNeeded() {
-        if let selection = state.selection, !store.tools.contains(selection) { state.selection = nil }
-        if state.selection == nil { state.selection = store.tools.first }
     }
 }
 
