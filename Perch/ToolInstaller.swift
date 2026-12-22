@@ -123,7 +123,9 @@ struct InstallError: LocalizedError {
 @Observable
 final class ToolInstaller {
     private(set) var installed: [InstalledTool] = []
-    private(set) var log = ""
+    /// 末尾の 300 行だけを持つ。
+    private(set) var logLines: [String] = []
+    var log: String { logLines.joined(separator: "\n") }
     private(set) var runningURL: String?
     private(set) var message: (text: String, isError: Bool)?
 
@@ -185,7 +187,7 @@ final class ToolInstaller {
         let url = Self.gitURL(rawURL)
         guard !url.isEmpty, runningURL == nil else { return }
         runningURL = url
-        log = ""
+        logLines = []
         message = nil
         defer { runningURL = nil }
         do {
@@ -249,7 +251,7 @@ final class ToolInstaller {
         try await run(
             "xcodebuild", "-project", source.appending(path: manifest.project).path,
             "-scheme", manifest.scheme, "-configuration", "Release",
-            "-derivedDataPath", derivedData.path, "-allowProvisioningUpdates", "build"
+            "-derivedDataPath", derivedData.path, "-allowProvisioningUpdates", "-quiet", "build"
         )
         let built = derivedData.appending(path: "Build/Products/Release/\(manifest.product)")
         guard fileManager.fileExists(atPath: built.path) else {
@@ -333,10 +335,14 @@ final class ToolInstaller {
     }
 
     private func append(_ text: String) {
-        log += text
-        let lines = log.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.count > 300 {
-            log = lines.suffix(300).joined(separator: "\n")
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // 前に届いた分が行の途中で切れていれば、続きとしてつなぐ。
+        if let last = logLines.popLast() {
+            lines[0] = last + lines[0]
+        }
+        logLines.append(contentsOf: lines)
+        if logLines.count > 300 {
+            logLines.removeFirst(logLines.count - 300)
         }
     }
 
