@@ -41,10 +41,16 @@ final class AppState {
     init() {
         installer = ToolInstaller { [summaries] in summaries.disconnectAll() }
         Task { await store.start() }
-        Task {
+        // ツールが増減したらすぐ読み、ツールの外で変わる状態（SSID など）は 5 秒ごとに読み直す。
+        Task { [store, summaries] in
+            for await tools in Observations({ store.tools }) {
+                await summaries.refresh(tools)
+            }
+        }
+        Task { [store, summaries] in
             while !Task.isCancelled {
-                await summaries.refresh(store.tools)
                 try? await Task.sleep(for: .seconds(5))
+                await summaries.refresh(store.tools)
             }
         }
         // 間隔は設定で変わるので、1 分ごとに前回の確認からの経過を見る。
@@ -147,6 +153,10 @@ struct MenuContent: View {
             state.selection = .dashboard
             showWindow()
         }
+        Button("ツールのアップデートを確認…") {
+            Task { await state.checkForUpdatesAndReport() }
+        }
+        .disabled(state.installer.runningURL != nil)
         Button("Perch の設定…") {
             openSettings()
             NSApp.activate()
@@ -204,10 +214,6 @@ private struct UpdatesSection: View {
 struct PerchSettingsView: View {
     let state: AppState
     @AppStorage(UpdateCheckInterval.key) private var interval = UpdateCheckInterval.day.rawValue
-    @State private var checking = false
-    @State private var result: UpdateCheckResult?
-
-    private var installer: ToolInstaller { state.installer }
 
     var body: some View {
         Form {
@@ -216,48 +222,39 @@ struct PerchSettingsView: View {
                     ForEach(UpdateCheckInterval.allCases) { Text($0.label).tag($0.rawValue) }
                 }
                 LabeledContent("前回の確認") {
-                    if checking {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text(installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
-                    }
+                    Text(state.installer.lastChecked.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "まだ確認していません")
                 }
-                Button("今すぐ確認") {
-                    checking = true
-                    Task {
-                        result = await installer.checkForUpdates()
-                        checking = false
-                    }
-                }
-                .disabled(checking || installer.runningURL != nil)
             } header: {
                 Text("ツールの更新")
             } footer: {
-                Text("自動更新がオンのツールは確認したときに取り込み直します。オフのツールは、メニューに「アップデートがあります」と出します。")
+                Text("自動更新がオンのツールは確認したときに取り込み直します。オフのツールは、メニューに「アップデートがあります」と出します。今すぐ確かめるときは、メニューの「ツールのアップデートを確認…」を使います。")
             }
         }
         .formStyle(.grouped)
-        .alert(
-            result.map(Self.title) ?? "",
-            isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } }),
-            presenting: result
-        ) { _ in
-            // 更新したツールにつなぐには起動し直すので、結果を読んでもらってからにする。
-            Button("OK") { state.relaunchIfNeeded() }
-        } message: { result in
-            Text(Self.message(result))
-        }
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
     }
+}
 
-    private static func title(_ result: UpdateCheckResult) -> String {
+extension AppState {
+    /// メニューから確かめたときは、結果をアラートで出す。更新したツールにつなぐには起動し直すので、読んでもらってからにする。
+    func checkForUpdatesAndReport() async {
+        let result = await installer.checkForUpdates()
+        let alert = NSAlert()
+        alert.messageText = Self.title(of: result)
+        alert.informativeText = Self.message(of: result)
+        NSApp.activate()
+        alert.runModal()
+        relaunchIfNeeded()
+    }
+
+    private static func title(of result: UpdateCheckResult) -> String {
         if !result.failed.isEmpty { return "確認できないものがありました" }
         if result.available.isEmpty && result.updated.isEmpty { return "すべて最新です" }
         return "アップデートがあります"
     }
 
-    private static func message(_ result: UpdateCheckResult) -> String {
+    private static func message(of result: UpdateCheckResult) -> String {
         var lines: [String] = []
         if !result.updated.isEmpty {
             lines.append("更新しました:")

@@ -10,13 +10,36 @@ final class ToolSummaries {
 
     @ObservationIgnored private var connections: [AppExtensionIdentity: (process: AppExtensionProcess, client: PerchToolClient)] = [:]
 
+    /// 読み直しは 1 つずつ行う（重なると同じツールに 2 つ接続する）。読み直し中に頼まれたら、済んでから最新の一覧でもう一度読む。
+    private enum RefreshState {
+        case idle
+        case running
+        case runningAgain([AppExtensionIdentity])
+    }
+
+    @ObservationIgnored private var refreshState = RefreshState.idle
+
     func refresh(_ tools: [AppExtensionIdentity]) async {
-        for tool in connections.keys where !tools.contains(tool) {
-            disconnect(tool)
+        switch refreshState {
+        case .running, .runningAgain:
+            refreshState = .runningAgain(tools)
+            return
+        case .idle:
+            refreshState = .running
         }
-        for tool in tools {
-            await refresh(tool)
+        var tools = tools
+        while true {
+            for tool in connections.keys where !tools.contains(tool) {
+                disconnect(tool)
+            }
+            for tool in tools {
+                await refresh(tool)
+            }
+            guard case .runningAgain(let next) = refreshState else { break }
+            tools = next
+            refreshState = .running
         }
+        refreshState = .idle
     }
 
     private func refresh(_ tool: AppExtensionIdentity) async {

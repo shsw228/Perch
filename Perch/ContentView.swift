@@ -2,6 +2,7 @@ import ExtensionFoundation
 import ExtensionKit
 import PerchKit
 import SwiftUI
+import os
 
 struct ContentView: View {
     @Bindable var state: AppState
@@ -230,18 +231,72 @@ private struct NoToolsView: View {
     }
 }
 
-struct ExtensionView: NSViewControllerRepresentable {
+/// 拡張の画面とのつながり。切れたら理由を出す（何も出さないと真っ白になるだけで原因が分からない）。
+enum ExtensionSceneState {
+    case connecting
+    case active
+    case disconnected(String)
+}
+
+struct ExtensionView: View {
     let identity: AppExtensionIdentity
     let sceneID: String
+    @State private var state = ExtensionSceneState.connecting
+
+    var body: some View {
+        ExtensionHost(identity: identity, sceneID: sceneID, state: $state)
+            .overlay {
+                switch state {
+                case .connecting:
+                    ProgressView()
+                case .active:
+                    EmptyView()
+                case .disconnected(let reason):
+                    ContentUnavailableView("\(identity.localizedName) の画面を出せません", systemImage: "exclamationmark.triangle", description: Text(reason))
+                }
+            }
+    }
+}
+
+private struct ExtensionHost: NSViewControllerRepresentable {
+    private static let logger = Logger(subsystem: "com.shsw228.perch", category: "extension-scene")
+
+    let identity: AppExtensionIdentity
+    let sceneID: String
+    @Binding var state: ExtensionSceneState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(identity: identity, state: $state)
+    }
 
     func makeNSViewController(context: Context) -> EXHostViewController {
         let viewController = EXHostViewController()
+        viewController.delegate = context.coordinator
         viewController.configuration = EXHostViewController.Configuration(appExtension: identity, sceneID: sceneID)
         return viewController
     }
 
-    func updateNSViewController(_ viewController: EXHostViewController, context: Context) {
-        viewController.configuration = EXHostViewController.Configuration(appExtension: identity, sceneID: sceneID)
+    func updateNSViewController(_ viewController: EXHostViewController, context: Context) {}
+
+    final class Coordinator: NSObject, EXHostViewControllerDelegate {
+        let identity: AppExtensionIdentity
+        let state: Binding<ExtensionSceneState>
+
+        init(identity: AppExtensionIdentity, state: Binding<ExtensionSceneState>) {
+            self.identity = identity
+            self.state = state
+        }
+
+        func hostViewControllerDidActivate(_ viewController: EXHostViewController) {
+            ExtensionHost.logger.notice("\(self.identity.bundleIdentifier, privacy: .public): active")
+            state.wrappedValue = .active
+        }
+
+        func hostViewControllerWillDeactivate(_ viewController: EXHostViewController, error: (any Error)?) {
+            let reason = error.map { String(describing: $0) } ?? "拡張が終了しました"
+            ExtensionHost.logger.error("\(self.identity.bundleIdentifier, privacy: .public): deactivated: \(reason, privacy: .public)")
+            state.wrappedValue = .disconnected(reason)
+        }
     }
 }
 

@@ -184,8 +184,13 @@ final class ToolInstaller {
     private(set) var lastChecked: Date?
 
     @ObservationIgnored private let beforeReplacing: @MainActor () -> Void
-    /// 入れ替えた拡張には動いている Perch からつながらないので、入れたら Perch を起動し直す必要がある。
-    private(set) var needsRelaunch = false
+    /// Perch が起動したときに入っていたツールの版。入れ替えた拡張には動いている Perch からつながらないので、
+    /// これと違う版が入っていたら Perch を起動し直す。
+    @ObservationIgnored private let commitsAtLaunch: [String: String]
+
+    var needsRelaunch: Bool {
+        installed.contains { commitsAtLaunch[$0.url] != $0.commit }
+    }
 
     private static let base = URL.applicationSupportDirectory.appending(path: "Perch")
 
@@ -204,7 +209,9 @@ final class ToolInstaller {
     /// `beforeReplacing` は入れ替える直前に呼ぶ。動いている拡張を止めるのに使う。
     init(beforeReplacing: @escaping @MainActor () -> Void) {
         self.beforeReplacing = beforeReplacing
-        installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
+        let installed = (try? JSONDecoder().decode([InstalledTool].self, from: Data(contentsOf: Self.listURL))) ?? []
+        commitsAtLaunch = Dictionary(installed.map { ($0.url, $0.commit) }, uniquingKeysWith: { first, _ in first })
+        self.installed = installed
     }
 
     /// git に渡せる形に揃える。`github.com/owner/repo` と `owner/repo`（GitHub とみなす）は https にする。
@@ -265,7 +272,6 @@ final class ToolInstaller {
             try save()
             message = ("\(tool.name) を入れました。", false)
             saveLog()
-            needsRelaunch = true
             return true
         } catch {
             message = (error.localizedDescription, true)
